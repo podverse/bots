@@ -1,0 +1,7 @@
+state.json
+private-findings.md
+handoffs.md
+.env
+*.pem
+*.p8
+*.key
