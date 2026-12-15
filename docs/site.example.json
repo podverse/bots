@@ -1,0 +1,11 @@
+{
+  "product": "example",
+  "env": "alpha",
+  "issue_repo": "example-org/example",
+  "namespace": "example-alpha",
+  "role_path": "infra/k8s/alpha/examples/alert-triage-read/",
+  "web_origin": "https://alpha.example.test",
+  "api_origin": "https://api.alpha.example.test",
+  "management_origin": "https://management.alpha.example.test",
+  "management_api_origin": "https://management-api.alpha.example.test"
+}

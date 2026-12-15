@@ -1,23 +1,50 @@
 # Triage
 
-The triage bot reads an environment's alert topic, looks at that environment's
+The triage bot reads one environment's alert topic, looks at that environment's
 Kubernetes logs with read-only access, and opens GitHub issues that propose a fix.
 A sensitive finding stays off the public tracker. An alert for a namespace the bot
 cannot read becomes a handoff for a person at a coding agent.
 
-Podverse alpha is the first environment. The read-only Role is
-`infra/k8s/alpha/examples/alert-triage-read/` in `podverse/podverse`. Production
-logs can contain user data. Do not point this job at production until that is its
-own decision.
+Podverse and MetaBoost each run this job as their own agent. App notes are
+[Podverse](podverse.md) and [MetaBoost](metaboost.md). The app is a site file on
+the operator's computer, not a hostname in this repository. A clone fills that
+file with its own origins. [site.example.json](site.example.json) is the shape.
+The topic URL stays in the agent's environment, under `NTFY_TOPIC_URL`, and is
+not a field in the site file.
+
+A public GitHub issue is for alpha only, and only for `issue_repo` in that site
+file. The token is issues read and write on that one repository. Beta and
+production never get a GitHub issue. A finding there stays in `private-findings.md`
+on the operator's computer, including a later notification about those
+environments. Alpha does not hold full user data. Beta and production can.
+
+The site file names `role_path`, a read-only Role inside that app's repository.
+Which Role, and which waits, are in the app doc.
 
 This bot only triages alerts.
+
+## Title digest
+
+A script with no model reads the topic every 30 minutes. The script is
+[triage-digest.py](../scripts/triage-digest.py). Installed under a Hermes
+profile's `scripts` directory, it reads that profile's `.env` and keeps its
+cursor on the operator's computer. It does not write the issue-filing
+`state.json`. It saves the newest message id before it prints.
+
+When nothing is new, it prints nothing. A heartbeat such as Watchdog prints
+nothing. A resolved alert prints nothing. A repeat of a firing alert that has
+not resolved prints nothing.
+
+A new firing alert prints one line: the alert name, the namespace, and the
+time. The line has no topic URL and no log text.
 
 ## Where it runs
 
 Hermes runs the job on a computer the operator provides. The room is a Matrix room
-in Element. The agent has no shell. A script starts Tailscale, runs `kubectl`, and
-logs out. The model sees the script's output. It does not receive a kubeconfig or
-a token.
+in Element, titled Triage. An error while handling an alert stays in that room. A setup problem broader than this job goes to that app's General room. [Notices](notices.md). Podverse's room is in the Podverse bots space.
+MetaBoost's room is in the MetaBoost bots space. The agent has no shell. A
+script starts Tailscale, runs `kubectl`, and logs out. The model sees the
+script's output. It does not receive a kubeconfig or a token.
 
 Schedule the check every 30 or 60 minutes. When nothing is new, send no message.
 
@@ -46,16 +73,15 @@ For each finding in the one namespace the bot may read:
   should be retuned.
 - **Private finding.** A credential, an authentication bypass, an injection, user
   data, an internal address, a tailnet name, or anything about the bot's own
-  access. The chat summary may count these. The text stays in `private-findings.md`
-  and is discussed only in an encrypted room.
+  access. It is not a GitHub issue. The text stays in `private-findings.md` on
+  the operator's computer, where only someone who can read that computer can
+  open it. The chat summary may count these. The text is discussed only in an
+  encrypted room.
 - **Nothing.** An alert already handled, a repeat of an open fingerprint, a resolved
   notification with no remaining fault, a heartbeat such as Watchdog, or a
   fingerprint the operator marked resolved until a new firing starts after that
-  time. Also the Podverse deploy waits: migration init containers while older pods
-  stay Ready, and a single web or management-web restart for the runtime-config
-  sidecar. Do not propose automatic migrations. Do not propose silencing
-  `ArgoAppDegraded`. Open an issue when a migrate Job failed, or when the app is
-  degraded for a different reason.
+  time. Also the deploy waits in that app's doc: [Podverse](podverse.md) or
+  [MetaBoost](metaboost.md).
 
 An alert for any other namespace is a handoff. Do not publish it and do not put it
 in the private findings. Write one entry per alert name and namespace in
@@ -65,11 +91,16 @@ in the private findings. Write one entry per alert name and namespace in
 
 The model writes a decision file. It does not call `gh`.
 
-[publish-issue.sh](../scripts/publish-issue.sh) creates the issue. When that
-fingerprint is already open it prints `ALREADY_OPEN` and does not comment.
-[comment-issue.sh](../scripts/comment-issue.sh) is the only way to comment.
-Set `TRIAGE_STATE_FILE` to the state file on the operator's computer. The script
-refuses a path inside this repository.
+[publish-issue.sh](../scripts/publish-issue.sh) creates the issue. Set
+`TRIAGE_SITE` to the site file. The script creates the issue only when that
+file's `env` is alpha and its `issue_repo` is the repository argument. Anything
+else prints `REFUSED`. When that fingerprint is already open it prints
+`ALREADY_OPEN` and does not comment.
+[comment-issue.sh](../scripts/comment-issue.sh) is the only way to comment. It
+uses the same site file, and it refuses an issue that does not already carry
+`triage-bot` and `env:alpha`. Set `TRIAGE_STATE_FILE` to the state file on the
+operator's computer. Both scripts refuse a site or state path inside this
+repository.
 
 Comment only when one of these is true:
 

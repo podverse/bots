@@ -2,6 +2,8 @@
 # Usage: publish-issue.sh <repo> <env> <title> <body-file> <fingerprint>
 set -euo pipefail
 repo="$1" env="$2" title="$3" body_file="$4" fingerprint="$5"
+source "$(cd "$(dirname "$0")" && pwd)/triage-site.sh"
+triage_require_site "$env"
 
 patterns=(
   'tskey-[A-Za-z0-9-]+'

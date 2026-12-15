@@ -12,8 +12,8 @@ runs that script. It does not copy the profiles.
 
 ## Where it runs
 
-Hermes runs the job on a computer the operator provides. The room is a Matrix room
-in Element. Install a current Node.js on that computer. Place `planner.mjs`,
+This job is the Podverse app. Hermes runs it on a computer the operator provides.
+The room is a Matrix room in the Podverse bots space, titled User testing. Install a current Node.js on that computer. Place `planner.mjs`,
 `run-day.mjs`, and `profiles.json` from `develop` in the job directory. Leave
 `state.json` in place when those three files are replaced.
 

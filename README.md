@@ -1,14 +1,20 @@
 # Podverse bots
 
-How a Podverse bot behaves. This repository holds prompts, personalities, and the
-scripts that publish or refuse a result.
+How the organization's bots behave. This repository holds prompts, personalities,
+and the scripts that publish or refuse a result. Podverse and MetaBoost are
+separate apps. Each app has its own Element space, its own agents, and its own
+site file.
 
 It does not hold runtime state. Alert cursors, issue fingerprints, private findings,
 handoffs, listener sessions, tokens, and logs stay on the computer that runs the bot.
 Do not push them here.
 
-The product facts stay in [podverse/podverse](https://github.com/podverse/podverse).
-This repository says what the bot may do with those facts.
+Product facts stay in the product repository:
+[podverse/podverse](https://github.com/podverse/podverse) or
+[podverse/metaboost](https://github.com/podverse/metaboost). This repository says
+what the bot may do with those facts. It does not list a deployment's hosts. The
+operator's site file does. [docs/site.example.json](docs/site.example.json) is the
+shape, with placeholder origins.
 
 ## Stack
 
@@ -16,20 +22,34 @@ The operator brings the computer. These choices are fixed:
 
 - [Hermes](https://hermesagent.com) runs the jobs.
 - Matrix is the chat, and Element is the client. A fresh chat is `!new` on its own
-  line. Do not tell a person to type a command that starts with `/`.
+  line. Do not tell a person to type a command that starts with `/`. The matrix.org
+  access token lasts about four hours. The computer that runs the bot refreshes it.
+  A token copied from Element does not last. The login includes a Matrix device.
+  Without that device, the homeserver accepts the connection and rejects every send.
+- Room replies are text. The bot does not send voice messages.
 - One Matrix login may serve several rooms. Each room is its own agent, with its own
-  memory and its own tools. A route on that login picks the agent.
+  memory and its own tools. A route on that login picks the agent. The room title is
+  the job, such as Triage or User testing. The space names the app: Podverse bots
+  or MetaBoost bots.
 - GitHub holds public issues. The model never holds the token. A script in this
   repository publishes, and it refuses bodies that look like secrets or personal data.
 
-## Jobs
+## Podverse
 
 | Job | What it does |
 | --- | --- |
-| [Triage](docs/triage.md) | Reads alert notifications, checks one namespace read-only, and opens a GitHub issue or keeps the finding private. |
+| [Triage](docs/triage.md) | Reads the Podverse alert topic, checks that namespace read-only, and opens a GitHub issue or keeps the finding private. [App notes](docs/podverse.md). |
 | [User testing](docs/user-testing.md) | Runs the alpha listener script once a day and posts a short summary. The script decides every request. |
 
-One job per agent. Triage does not run user testing.
+## MetaBoost
+
+| Job | What it does |
+| --- | --- |
+| [Triage](docs/triage.md) | Reads the MetaBoost alert topic and posts a title line. Its own agent, site file, and topic. [App notes](docs/metaboost.md). |
+
+Each app space has a General room, created with the space. Security notices for that app, and setup problems broader than one job, go there. An error while a job is doing that job stays in that job's room. [Notices](docs/notices.md).
+
+One job per agent. A Podverse agent does not handle MetaBoost, and a MetaBoost agent does not handle Podverse. Triage does not run user testing.
 
 ## License
 

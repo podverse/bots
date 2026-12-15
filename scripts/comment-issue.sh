@@ -2,6 +2,8 @@
 # Usage: comment-issue.sh <repo> <issue-number> <fingerprint> <reason> <body-file>
 set -euo pipefail
 repo="$1" issue="$2" fingerprint="$3" reason="$4" body_file="$5"
+source "$(cd "$(dirname "$0")" && pwd)/triage-site.sh"
+triage_require_site
 state_file="${TRIAGE_STATE_FILE:-}"
 if [ -z "$state_file" ]; then
   echo "REFUSED: set TRIAGE_STATE_FILE outside this repository" >&2
@@ -70,6 +72,16 @@ if [ "$reason" = "changed" ] && [ "$body_hash" = "$last_hash" ]; then
   echo "SKIP: unchanged body"
   exit 0
 fi
+
+labels="$(gh issue view "$issue" --repo "$repo" --json labels --jq '[.labels[].name] | join(",")')"
+case ",$labels," in
+  *,triage-bot,*) ;;
+  *) echo "REFUSED: not a triage issue" >&2; exit 2 ;;
+esac
+case ",$labels," in
+  *,env:alpha,*) ;;
+  *) echo "REFUSED: public issues are alpha only" >&2; exit 2 ;;
+esac
 
 gh issue comment "$issue" --repo "$repo" --body-file "$body_file"
 
