@@ -10,6 +10,7 @@ Watchdog prints nothing. The newest id is saved before any line is printed.
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -171,6 +172,283 @@ def digest(messages, state):
     return {"last_id": newest, "open": sorted(open_alerts)}, lines
 
 
+def draft_namespace():
+    """Podverse triage drafts. Other profiles stay title-only."""
+    raw = os.environ.get("TRIAGE_DRAFT_NAMESPACE", "").strip()
+    if raw:
+        return raw
+    candidate = Path(__file__).resolve().parents[1]
+    if candidate.parent.name == "profiles" and candidate.name == "podverse-triage":
+        return "podverse-alpha"
+    if candidate.parent.name == "profiles" and candidate.name == "metaboost-triage":
+        return "metaboost-alpha"
+    return ""
+
+
+def cluster_script():
+    sibling = Path(__file__).resolve().parent / "triage-cluster-check.sh"
+    if sibling.is_file():
+        return sibling
+    checkout = Path.home() / "repos" / "bots" / "hermes-air" / "scripts" / "triage-cluster-check.sh"
+    if checkout.is_file():
+        return checkout
+    return None
+
+
+def cluster_summary(profile):
+    script = cluster_script()
+    if script is None or not profile:
+        return None
+    try:
+        done = subprocess.run(
+            ["bash", str(script), "summary", profile],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
+        return None
+    found = {}
+    for line in done.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].isdigit() and parts[0] in ("not_ready", "warning_events"):
+            found[parts[0]] = int(parts[1])
+        elif len(parts) == 2 and parts[0] == "reasons":
+            found["reasons"] = parts[1][:200]
+    if "not_ready" not in found or "warning_events" not in found:
+        return None
+    found.setdefault("reasons", "none")
+    return found
+
+
+def record_handoff(name, namespace, when):
+    if not name or "://" in name or "://" in namespace:
+        return
+    path = Path.home() / ".hermes" / "jobs" / "podverse-triage" / "handoffs.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = path.read_text() if path.exists() else ""
+    marker = f"- {name} | {namespace} |"
+    if marker in existing:
+        return
+    moment = f" {when}" if when else ""
+    with path.open("a") as handle:
+        handle.write(f"{marker}{moment}\n")
+
+
+PRIORITIES = ("priority:high", "priority:medium", "priority:low")
+HERMES = "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/bin/hermes"
+DEPLOY_WAIT = "PodverseDeployWaitingOnMigration"
+
+
+def choose_priority(alert_name):
+    """One priority token from the model. Empty when the call does not return one."""
+    if not alert_name or "://" in alert_name or alert_name == DEPLOY_WAIT or not Path(HERMES).is_file():
+        return ""
+    never_low = ""
+    if alert_name == "ArgoAppDegraded":
+        never_low = "This alert is never priority:low. Do not propose silencing it.\n"
+    prompt = (
+        "You classify one Podverse alpha alert. Reply with exactly one of these tokens and no other text:\n"
+        "priority:high\npriority:medium\npriority:low\n\n"
+        "high means the workload is stuck and will not recover on its own.\n"
+        "medium means it is worth fixing this week.\n"
+        "low means the system is behaving and the alert should be retuned.\n"
+        "PodverseDeployWaitingOnMigration is not a fault.\n"
+        f"{never_low}\n"
+        "Do not use tools. Do not explain. Do not quote logs. Do not file an issue.\n"
+        "A namespace-wide pod count is not this alert. Do not infer one.\n\n"
+        f"Alert: {alert_name[:120]}\n"
+        "Namespace: podverse-alpha\n"
+    )
+    path = None
+    try:
+        import tempfile
+        handle = tempfile.NamedTemporaryFile("w", prefix="triage-priority-", suffix=".txt", delete=False)
+        path = Path(handle.name)
+        handle.write(prompt)
+        handle.close()
+        path.chmod(0o600)
+        done = subprocess.run(
+            [
+                HERMES, "-p", triage_profile(), "chat", "-Q", "--oneshot",
+                "--ignore-rules", "--max-turns", "1", "--run-budget", "25",
+                "--source", "tool", "--query-file", str(path),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=40,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    finally:
+        if path is not None:
+            path.unlink(missing_ok=True)
+    for line in done.stdout.splitlines():
+        token = line.strip()
+        if token in PRIORITIES:
+            if alert_name == "ArgoAppDegraded" and token == "priority:low":
+                return ""
+            return token
+    return ""
+
+
+def same_batch_wait(lines, namespace):
+    for line in lines:
+        parts = line.split("  ")
+        if len(parts) >= 2 and parts[0] == DEPLOY_WAIT and parts[1] == namespace:
+            return True
+    return False
+
+
+def priorities_for(lines, namespace):
+    if not namespace:
+        return {}
+    waiting = same_batch_wait(lines, namespace)
+    chosen = {}
+    for line in lines:
+        parts = line.split("  ")
+        if len(parts) < 2 or parts[1] != namespace:
+            continue
+        name = parts[0]
+        if name == DEPLOY_WAIT or (name == "ArgoAppDegraded" and waiting):
+            continue
+        if len(chosen) >= 5:
+            break
+        token = choose_priority(name)
+        if token:
+            chosen[name] = token
+    return chosen
+
+
+def with_drafts(lines, namespace, priorities=None):
+    if not namespace:
+        return lines
+    priorities = priorities or {}
+    waiting = same_batch_wait(lines, namespace)
+    drafted = []
+    for line in lines:
+        parts = line.split("  ")
+        name = parts[0] if parts else ""
+        room_ns = parts[1] if len(parts) >= 2 else "unknown"
+        drafted.append(line)
+        if room_ns != namespace:
+            record_handoff(name, room_ns, parts[2] if len(parts) > 2 else "")
+            drafted.append("draft: handoff. Not filed.")
+            continue
+        if name == DEPLOY_WAIT or (name == "ArgoAppDegraded" and waiting):
+            drafted.append("draft: not a fault. Not filed.")
+            continue
+        token = priorities.get(name, "")
+        label = f"would file {token}".rstrip() if token else "would file"
+        drafted.append(f"draft: {label}. Not filed.")
+    return drafted
+
+
+def triage_profile():
+    candidate = Path(__file__).resolve().parents[1]
+    if candidate.parent.name == "profiles":
+        return candidate.name
+    return "podverse-triage"
+
+
+PROFILES = {
+    "podverse-alpha": "podverse-triage",
+    "metaboost-alpha": "metaboost-triage",
+}
+
+
+def filing_result(stdout):
+    """A room sentence from the publish script. Anything else stays unfiled."""
+    already = re.search(r"ALREADY_OPEN:\s*(\d+)", stdout or "")
+    if already:
+        return f"Already open #{already.group(1)}."
+    filed = re.search(r"/issues/(\d+)", stdout or "")
+    if filed:
+        return f"Filed #{filed.group(1)}."
+    return "Not filed."
+
+
+def file_would(name, namespace, when, token):
+    """File one would-file alert. Empty when this machine has no publish script."""
+    profile = PROFILES.get(namespace, "")
+    if not profile:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,119}", name):
+        return ""
+    script = Path.home() / "repos" / "bots" / "hermes-air" / "scripts" / "file-decision.sh"
+    if not script.is_file():
+        return ""
+    priority = token if token in ("high", "medium", "low") else "medium"
+    moment = when if when else "unknown"
+    cluster_read = namespace == "metaboost-alpha" and cluster_summary(profile) is not None
+    decision = {
+        "action": "file",
+        "title": name[:120],
+        "fingerprint": name,
+        "priority": priority,
+        "body": (
+            f"Alert {name} is firing in {namespace}.\n"
+            f"Time: {moment}.\n"
+            + ("" if cluster_read or namespace != "metaboost-alpha" else "The cluster was not read.\n")
+            + "No log text is included.\n"
+        ),
+    }
+    path = None
+    try:
+        import tempfile
+        handle = tempfile.NamedTemporaryFile("w", prefix="triage-decision-", suffix=".json", delete=False)
+        path = Path(handle.name)
+        json.dump(decision, handle)
+        handle.close()
+        path.chmod(0o600)
+        done = subprocess.run(
+            ["bash", str(script), profile, str(path)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "Not filed."
+    finally:
+        if path is not None:
+            path.unlink(missing_ok=True)
+    if done.returncode != 0:
+        return "Not filed."
+    return filing_result(done.stdout)
+
+
+def apply_filing(drafted):
+    filed = []
+    used = 0
+    index = 0
+    while index < len(drafted):
+        line = drafted[index]
+        filed.append(line)
+        if index + 1 >= len(drafted) or not drafted[index + 1].startswith("draft:"):
+            index += 1
+            continue
+        draft = drafted[index + 1]
+        if draft.startswith("draft: would file") and used < 5:
+            parts = line.split("  ")
+            name = parts[0] if parts else ""
+            namespace = parts[1] if len(parts) >= 2 else ""
+            when = parts[2] if len(parts) > 2 else ""
+            found = re.search(r"priority:(high|medium|low)", draft)
+            token = found.group(1) if found else ""
+            result = file_would(name, namespace, when, token)
+            if result and result != "Not filed.":
+                draft = draft.replace("Not filed.", result)
+                used += 1
+        filed.append(draft)
+        index += 2
+    return filed
+
+
 def save_cursor(state):
     CURSOR.parent.mkdir(parents=True, exist_ok=True)
     temporary = CURSOR.with_suffix(".tmp")
@@ -199,7 +477,9 @@ def main():
     new_state, lines = digest(messages, state)
     save_cursor(new_state)
     if lines:
-        print("\n".join(lines))
+        namespace = draft_namespace()
+        priorities = priorities_for(lines, namespace)
+        print("\n".join(apply_filing(with_drafts(lines, namespace, priorities))))
     return 0
 
 

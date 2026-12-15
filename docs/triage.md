@@ -9,12 +9,14 @@ Podverse and MetaBoost each run this job as their own agent. App notes are
 [Podverse](podverse.md) and [MetaBoost](metaboost.md). The app is a site file on
 the operator's computer, not a hostname in this repository. A clone fills that
 file with its own origins. [site.example.json](site.example.json) is the shape.
-The topic URL stays in the agent's environment, under `NTFY_TOPIC_URL`, and is
+The word help on its own lists this room's commands and credential names, never a value. [Room help](room-help.md). The topic URL stays in the agent's environment, under `NTFY_TOPIC_URL`, and is
 not a field in the site file.
 
 A public GitHub issue is for alpha only, and only for `issue_repo` in that site
-file. The token is issues read and write on that one repository. Beta and
-production never get a GitHub issue. A finding there stays in `private-findings.md`
+file. The issue is opened by a GitHub App installed on that one repository,
+with issues read and write. A personal GitHub account does not open it. Each
+app has its own private key, and one app cannot write the other repository.
+Beta and production never get a GitHub issue. A finding there stays in `private-findings.md`
 on the operator's computer, including a later notification about those
 environments. Alpha does not hold full user data. Beta and production can.
 
@@ -35,13 +37,21 @@ When nothing is new, it prints nothing. A heartbeat such as Watchdog prints
 nothing. A resolved alert prints nothing. A repeat of a firing alert that has
 not resolved prints nothing.
 
-A new firing alert prints one line: the alert name, the namespace, and the
-time. The line has no topic URL and no log text.
+A new firing alert prints the alert name, the namespace, and the time, then a
+draft line. The draft says `would file`, `not a fault`, or `handoff`, and it
+says `Not filed`. `PodverseDeployWaitingOnMigration` is not a fault. When that
+alert is in the same batch, `ArgoAppDegraded` for that namespace is not a fault
+either. A would-file line for `ArgoAppDegraded` is never `priority:low`. When
+the model call returns one token, the line includes `priority:high`,
+`priority:medium`, or `priority:low`. It has no log text, no topic URL, and no
+namespace-wide pod count. Another namespace is a handoff. The handoff list
+stays on the operator's computer. Where the publish script is installed, a
+would-file line is filed. A deploy wait, a handoff, and a repeat are not.
 
 ## Where it runs
 
 Hermes runs the job on a computer the operator provides. The room is a Matrix room
-in Element, titled Triage. An error while handling an alert stays in that room. A setup problem broader than this job goes to that app's General room. [Notices](notices.md). Podverse's room is in the Podverse bots space.
+in Element, titled Alpha - Triage. An error while handling an alert stays in that room. A setup problem broader than this job goes to that app's General room. [Notices](notices.md). Podverse's room is in the Podverse bots space.
 MetaBoost's room is in the MetaBoost bots space. The agent has no shell. A
 script starts Tailscale, runs `kubectl`, and logs out. The model sees the
 script's output. It does not receive a kubeconfig or a token.
@@ -89,7 +99,16 @@ in the private findings. Write one entry per alert name and namespace in
 
 ## Publishing
 
-The model writes a decision file. It does not call `gh`.
+The model writes a decision file. It does not call `gh`. The file is JSON:
+
+```json
+{"action":"file","title":"CronJob parser timed out","fingerprint":"CronJobFailed/parser/timeout","priority":"medium","body":"The parser CronJob timed out."}
+```
+
+`action` is `file`. A private finding is not this file. `priority` is `high`,
+`medium`, or `low`. The script that reads the file mints a short-lived
+installation token from that app's private key. The key is created under the
+app's Credentials, on Key pairs, with New key. It refuses a personal token.
 
 [publish-issue.sh](../scripts/publish-issue.sh) creates the issue. Set
 `TRIAGE_SITE` to the site file. The script creates the issue only when that

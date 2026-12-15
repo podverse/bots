@@ -10,13 +10,15 @@ if [ -z "$state_file" ]; then
   exit 2
 fi
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-state_dir="$(cd "$(dirname "$state_file")" && pwd)"
-case "$state_dir" in
-  "$repo_root"|"$repo_root"/*)
-    echo "REFUSED: state file is inside the repository" >&2
-    exit 2
-    ;;
-esac
+if [ -f "${repo_root}/docs/triage.md" ]; then
+  state_dir="$(cd "$(dirname "$state_file")" && pwd)"
+  case "$state_dir" in
+    "$repo_root"|"$repo_root"/*)
+      echo "REFUSED: state file is inside the repository" >&2
+      exit 2
+      ;;
+  esac
+fi
 
 case "$reason" in
   changed|recovered|still-broken) ;;

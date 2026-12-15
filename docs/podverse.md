@@ -1,12 +1,13 @@
 # Podverse
 
 Podverse is one app. Its bots use the Podverse bots space in Element. The room
-title is the job: General, Triage, User testing, and Support. Security notices and setup problems for this app go to General. An error while Triage is handling an alert stays in Triage. [Notices](notices.md).
+title is the job: General, Alpha - Triage, Alpha - User testing, and Support. Security notices and setup problems for this app go to General. An error while Alpha - Triage is handling an alert stays in that room. [Notices](notices.md).
 
 Triage for this app follows [triage](triage.md). The site file on the operator's
 computer names the alpha origins, the namespace, and `podverse/podverse` as
-`issue_repo`. This repository does not list those hosts. They stay in
-`podverse/podverse`.
+`issue_repo`. Public issues are opened by the Podverse alpha triage GitHub
+App. A personal GitHub account does not open them. This repository does not
+list those hosts. They stay in `podverse/podverse`.
 
 The read-only Role is `infra/k8s/alpha/examples/alert-triage-read/` in
 `podverse/podverse`.
@@ -20,3 +21,5 @@ an issue when a migrate Job failed, or when the app is degraded for a different
 reason.
 
 [User testing](user-testing.md) is this app. It is not a MetaBoost job.
+
+The word help on its own is a script in each room. [Room help](room-help.md).

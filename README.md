@@ -29,9 +29,11 @@ The operator brings the computer. These choices are fixed:
 - Room replies are text. The bot does not send voice messages.
 - One Matrix login may serve several rooms. Each room is its own agent, with its own
   memory and its own tools. A route on that login picks the agent. The room title is
-  the job, such as Triage or User testing. The space names the app: Podverse bots
+  the job. An environment job puts the environment first, as in Alpha - Triage
+  and Alpha - User testing. The space names the app: Podverse bots
   or MetaBoost bots.
-- GitHub holds public issues. The model never holds the token. A script in this
+- GitHub holds public issues. Each app's issues are opened by that app's GitHub
+  App, not by a personal account. The model never holds the key. A script in this
   repository publishes, and it refuses bodies that look like secrets or personal data.
 
 ## Podverse
@@ -45,7 +47,7 @@ The operator brings the computer. These choices are fixed:
 
 | Job | What it does |
 | --- | --- |
-| [Triage](docs/triage.md) | Reads the MetaBoost alert topic and posts a title line. Its own agent, site file, and topic. [App notes](docs/metaboost.md). |
+| [Triage](docs/triage.md) | Reads the MetaBoost alert topic, checks that namespace read-only, and opens a GitHub issue as the MetaBoost alpha triage GitHub App. The issue says the cluster was not read only when that check does not succeed. [App notes](docs/metaboost.md). |
 
 Each app space has a General room, created with the space. Security notices for that app, and setup problems broader than one job, go there. An error while a job is doing that job stays in that job's room. [Notices](docs/notices.md).
 

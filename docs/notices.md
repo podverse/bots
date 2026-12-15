@@ -9,13 +9,21 @@ MetaBoost notice is not posted in the Podverse space.
 | A security notice for that app | That app's General room |
 | Setup is wrong for that app, and the problem is broader than one job | That app's General room |
 | A job fails while doing that job | That job's room |
+| An app credential expires within 7 days, or the shared rotation date has passed | That app's General room |
+| A credential that is not tied to one app expires within 7 days, or the shared rotation date has passed | The operator's own General room |
 
-Triage's alert line stays in the Triage room. An error while that job is
+An Alpha - Triage alert line stays in that room. An error while that job is
 handling an alert stays there too. A topic that is not saved, a site file that
 is present but wrong, or a digest that is not scheduled is setup, so it goes to
 that app's General room. A missing site file stays quiet until issue filing starts.
 The text names the problem. It does not include a topic URL, a token, or a
 room id.
+
+90-day credentials rotate on one date, together. A reminder is daily, starting
+7 days before that date, and it continues each day after the date until the
+date moves. The reminder names the credential and does not include its value.
+An app's reminder stays in that app's General room. A credential that is not
+tied to one app is reminded in the operator's own General room.
 
 The operator's own machine notices are not this repository. They go to the
 operator's own General room, not into an app room and not into a job room.
