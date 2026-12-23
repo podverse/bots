@@ -112,13 +112,14 @@ files are committed.
 
 ## Changing the bot
 
-The checkout on a computer that runs a bot is read-only for agents. Make prompt,
-script, or doc changes only on the operator's working computer in a sibling worktree
-and PR, never in a bot-running checkout. A Hermes or Matrix bot has no write path: when
-asked to change its behavior, it returns a short ready-to-paste prompt for the
-operator's coding-agent session on the working computer, naming the repo and requested
-behavior, with no secrets. The operator feeds that prompt to the coding agent, which
-opens the PR; after merge, the bot-running checkout is fast-forwarded and synced.
+Every repository checkout on a computer that runs a bot is read-only for agents. Make
+prompt, script, or doc changes only on the operator's working computer in a sibling
+worktree and PR, never in a bot-running checkout. Stop and report a dirty checkout rather
+than modifying it. A Hermes or Matrix bot has no write path: when asked to change its
+behavior, it returns a short ready-to-paste prompt for the operator's coding-agent
+session on the working computer, naming the repo and requested behavior, with no secrets.
+The operator feeds that prompt to the coding agent, which opens the PR; after merge, a
+clean bot-running checkout is fast-forwarded and synced.
 
 ## What the model may decide
 
