@@ -23,6 +23,8 @@ A public issue says the cluster was not read only when the namespace check
 does not succeed. This agent does not read logs. MetaBoost rooms can read and
 search the public `podverse/metaboost` repository through their read-only
 checkout, and can look up a public `podverse/metaboost` issue by number through
-the read-only issue lookup.
+the read-only issue lookup. Triage can also request an on-demand redacted
+`metaboost-alpha` cluster summary through the same read-only flow; no raw logs
+are returned.
 
 Deploy waits for this app live in that same MetaBoost alert-triage doc.
