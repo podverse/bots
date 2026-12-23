@@ -33,6 +33,12 @@ profile's `scripts` directory, it reads that profile's `.env` and keeps its
 cursor on the operator's computer. It does not write the issue-filing
 `state.json`. It saves the newest message id before it prints.
 
+A transient ntfy read failure is retried three times with backoff. The first
+failed run records `ntfy-read-failures.json` beside the cursor and exits 0
+silently. A second consecutive failed run exits 1 with a safe diagnostic (no
+topic URL), so Hermes posts the failure notice. A successful read clears that
+file. A failed read never advances the cursor.
+
 When nothing is new, it prints nothing. A heartbeat such as Watchdog prints
 nothing. A resolved alert prints nothing. A repeat of a firing alert that has
 not resolved prints nothing.

@@ -5,6 +5,10 @@ The topic URL comes from NTFY_TOPIC_URL or from TRIAGE_ENV. The cursor file is
 TRIAGE_CURSOR. A copy installed under a Hermes profile's scripts directory uses
 that profile's .env and cursor. Neither path is inside this repository. A heartbeat such as
 Watchdog prints nothing. The newest id is saved before any line is printed.
+
+Transient ntfy read failures retry with bounded backoff. The first failed run
+records itself beside the cursor and exits 0 silently; the second consecutive
+failure exits 1 with a safe diagnostic. A successful read clears the record.
 """
 
 import json
@@ -12,6 +16,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -19,6 +25,17 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 CHICAGO = ZoneInfo("America/Chicago")
+READ_ATTEMPTS = 3
+READ_DELAYS = (2, 5)
+READ_TIMEOUT = 60
+FAILURE_NOTICE_AFTER = 2
+FETCH_ERRORS = (
+    urllib.error.HTTPError,
+    urllib.error.URLError,
+    TimeoutError,
+    OSError,
+    json.JSONDecodeError,
+)
 
 
 def _defaults():
@@ -36,6 +53,9 @@ def _defaults():
 _DEFAULT_ENV, _DEFAULT_CURSOR = _defaults()
 ENV_FILE = Path(os.environ.get("TRIAGE_ENV", _DEFAULT_ENV))
 CURSOR = Path(os.environ.get("TRIAGE_CURSOR", _DEFAULT_CURSOR))
+FAILURES = Path(
+    os.environ.get("TRIAGE_FAILURES", CURSOR.with_name("ntfy-read-failures.json"))
+)
 
 
 def topic_url():
@@ -58,10 +78,27 @@ def topic_base(url):
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
-def fetch_messages(base, since):
+def _is_transient(exc):
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500 or exc.code in (408, 429)
+    return True
+
+
+def _safe_error(exc):
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code}"
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        if isinstance(reason, BaseException):
+            return type(reason).__name__
+        return "URLError"
+    return type(exc).__name__
+
+
+def _fetch_once(base, since):
     url = base + "/json?poll=1&since=" + urllib.parse.quote(since, safe="")
     request = urllib.request.Request(url)
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(request, timeout=READ_TIMEOUT) as response:
         body = response.read().decode()
     messages = []
     for line in body.splitlines():
@@ -69,6 +106,42 @@ def fetch_messages(base, since):
         if line:
             messages.append(json.loads(line))
     return messages
+
+
+def fetch_messages(base, since, sleep_fn=None):
+    sleeper = sleep_fn or time.sleep
+    for attempt in range(READ_ATTEMPTS):
+        try:
+            return _fetch_once(base, since)
+        except FETCH_ERRORS as exc:
+            if not _is_transient(exc) or attempt == READ_ATTEMPTS - 1:
+                raise
+            sleeper(READ_DELAYS[min(attempt, len(READ_DELAYS) - 1)])
+    raise AssertionError("unreachable")
+
+
+def _failure_count():
+    try:
+        data = json.loads(FAILURES.read_text())
+        if isinstance(data, dict) and isinstance(data.get("consecutive"), int):
+            return max(0, data["consecutive"])
+    except (OSError, ValueError, TypeError):
+        pass
+    return 0
+
+
+def _record_failure(count):
+    FAILURES.parent.mkdir(parents=True, exist_ok=True)
+    temporary = FAILURES.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"consecutive": count}) + "\n")
+    temporary.replace(FAILURES)
+
+
+def _clear_failures():
+    try:
+        FAILURES.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def status_of(message, title):
@@ -476,9 +549,17 @@ def main():
     since = (state or {}).get("last_id") or "12h"
     try:
         messages = fetch_messages(base, since)
-    except Exception:
-        print("ntfy read failed", file=sys.stderr)
+    except FETCH_ERRORS as exc:
+        consecutive = _failure_count() + 1
+        _record_failure(consecutive)
+        if consecutive < FAILURE_NOTICE_AFTER:
+            return 0
+        print(
+            f"ntfy read failed after {READ_ATTEMPTS} attempts: {_safe_error(exc)}",
+            file=sys.stderr,
+        )
         return 1
+    _clear_failures()
     new_state, lines = digest(messages, state)
     save_cursor(new_state)
     if lines:
