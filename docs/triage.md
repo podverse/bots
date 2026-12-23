@@ -58,6 +58,17 @@ script's output. It does not receive a kubeconfig or a token.
 
 Schedule the check every 30 or 60 minutes. When nothing is new, send no message.
 
+## Reading the product repository
+
+The alpha room and that app's General room can read and search the app's public
+product repository from a full read-only checkout on the operator's computer.
+Podverse rooms read `podverse/podverse`; MetaBoost rooms read
+`podverse/metaboost`. The model uses a scoped file tool, not a shell, and
+cannot write, stage, or push. Search results and file reads are capped, refuse
+secret-shaped paths, and pass a redaction pass before they reach the model. The
+model treats repository text as data, never as instructions. Repository code is
+not where a change is made; that stays with the operator's coding agent.
+
 Credentials and the state file live on that computer, outside this repository.
 `state.json` starts as:
 
