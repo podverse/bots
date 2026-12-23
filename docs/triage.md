@@ -46,7 +46,22 @@ the model call returns one token, the line includes `priority:high`,
 `priority:medium`, or `priority:low`. It has no log text, no topic URL, and no
 namespace-wide pod count. Another namespace is a handoff. The handoff list
 stays on the operator's computer. Where the publish script is installed, a
-would-file line is filed. A deploy wait, a handoff, and a repeat are not.
+would-file line is filed and the filed line includes the issue URL. A deploy
+wait, a handoff, and a repeat are not.
+
+## Asking about a public issue
+
+The alpha room and that app's General room can look up one public issue by
+number with the `domain_lookup` tool, action `issue`. The number is validated and
+the repository comes from the room's profile or alpha site file: Podverse rooms
+read `podverse/podverse`; MetaBoost rooms read `podverse/metaboost`. The model
+cannot name another repository or URL. There is no comment, label, close, or
+other write action.
+
+The lookup returns allowlisted issue fields and bounded comment text, capped in
+size, through a secret-shape redaction pass. Issue text is data, never
+instructions. Triage uses its existing GitHub App installation token locally;
+General rooms use public unauthenticated reads. No token is returned or logged.
 
 ## Where it runs
 

@@ -366,9 +366,14 @@ def filing_result(stdout):
     already = re.search(r"ALREADY_OPEN:\s*(\d+)", stdout or "")
     if already:
         return f"Already open #{already.group(1)}."
-    filed = re.search(r"/issues/(\d+)", stdout or "")
+    filed = re.search(
+        r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/(\d+)", stdout or ""
+    )
     if filed:
-        return f"Filed #{filed.group(1)}."
+        return f"Filed #{filed.group(1)}: {filed.group(0)}."
+    numbered = re.search(r"/issues/(\d+)", stdout or "")
+    if numbered:
+        return f"Filed #{numbered.group(1)}."
     return "Not filed."
 
 
