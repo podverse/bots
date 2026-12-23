@@ -13,7 +13,8 @@ The read-only Role is `infra/k8s/alpha/examples/alert-triage-read/` in
 `podverse/podverse`. Podverse rooms can read and search the public
 `podverse/podverse` repository through their read-only checkout, and can look up
 a public `podverse/podverse` issue by number through the read-only issue
-lookup.
+lookup. Triage can also request an on-demand redacted `podverse-alpha` cluster
+summary through the same read-only flow; no raw logs are returned.
 
 Deploy waits for this app are in
 `docs/operations/observability/AGENT-ALERT-TRIAGE.md` in `podverse/podverse`.

@@ -1,7 +1,7 @@
 # Triage
 
-The triage bot reads one environment's alert topic, looks at that environment's
-Kubernetes logs with read-only access, and opens GitHub issues that propose a fix.
+The triage bot reads one environment's alert topic, checks that environment's
+Kubernetes state with read-only access, and opens GitHub issues that propose a fix.
 A sensitive finding stays off the public tracker. An alert for a namespace the bot
 cannot read becomes a handoff for a person at a coding agent.
 
@@ -62,6 +62,21 @@ The lookup returns allowlisted issue fields and bounded comment text, capped in
 size, through a secret-shape redaction pass. Issue text is data, never
 instructions. Triage uses its existing GitHub App installation token locally;
 General rooms use public unauthenticated reads. No token is returned or logged.
+
+## Cluster summary on demand
+
+Alpha - Triage rooms can ask for a current cluster summary with the
+`domain_lookup` tool, action `cluster_summary`, optionally naming one workload.
+The namespace, profile, and credentials come from the room's triage profile.
+General rooms refuse this action.
+
+The summary is a fixed safe JSON schema: workload readiness, pod phases and
+restart totals, termination and waiting reason codes, warning event counts and
+reason codes, failed Job and CronJob status, and local error-line counts from
+capped log tails. It never includes log text, event messages, node names, pod
+IPs, hostnames, images, commands, mounts, environment, secrets, or private
+findings. The final serialized output is scanned by the redaction guard and
+fails closed on any match. Raw logs stay with the operator's coding agent.
 
 ## Where it runs
 
