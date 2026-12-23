@@ -9,6 +9,12 @@ It does not hold runtime state. Alert cursors, issue fingerprints, private findi
 handoffs, listener sessions, tokens, and logs stay on the computer that runs the bot.
 Do not push them here.
 
+The checkout on a computer that runs a bot is read-only for agents. Change prompts,
+scripts, or docs only on the operator's working computer in a sibling worktree and PR.
+Never make a bot-running checkout dirty. A Hermes or Matrix bot asked for a change
+replies with a ready-to-paste prompt for the operator's coding-agent session; it does
+not edit files, run git, sync, or publish.
+
 Product facts stay in the product repository:
 [podverse/podverse](https://github.com/podverse/podverse) or
 [podverse/metaboost](https://github.com/podverse/metaboost). This repository says
