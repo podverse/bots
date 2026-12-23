@@ -44,3 +44,7 @@ dirty any repository checkout on a machine that runs bots. If one is dirty, stop
 report it. A Hermes or Matrix bot asked for a change does not edit files, run git,
 sync, or publish. It returns a short ready-to-paste prompt for the operator's
 coding-agent session, naming the repo and behavior to change, with no secrets.
+
+Commits must keep the operator's configured Git identity. Never override it (`-c user.name`/
+`user.email`, `--author`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`) or use an agent/tool name or
+placeholder email. Stop if identity is missing.
