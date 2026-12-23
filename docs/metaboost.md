@@ -22,6 +22,7 @@ The read-only Role example is `infra/k8s/alpha/examples/alert-triage-read/` in
 A public issue says the cluster was not read only when the namespace check
 does not succeed. This agent does not read logs. MetaBoost rooms can read and
 search the public `podverse/metaboost` repository through their read-only
-checkout.
+checkout, and can look up a public `podverse/metaboost` issue by number through
+the read-only issue lookup.
 
 Deploy waits for this app live in that same MetaBoost alert-triage doc.
