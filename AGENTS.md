@@ -38,9 +38,9 @@ Product facts stay in the product repository: `podverse/podverse` or
 repository. `scripts/check-public.sh` refuses state files and secret-shaped text
 before a push is trusted. The GitHub Action runs that check.
 
-The checkout on a computer that runs a bot is read-only for agents. Make changes
-only on the operator's working computer, in a sibling worktree and PR; never edit
-or leave dirty a bot-running checkout. A Hermes or Matrix bot asked for a change
-does not edit files, run git, sync, or publish. It returns a short ready-to-paste
-prompt for the operator's coding-agent session, naming the repo and behavior to
-change, with no secrets.
+Every repository checkout on the Air is read-only for agents. Make changes only on
+the operator's working computer in a sibling worktree and PR; never edit or leave
+dirty any repository checkout on a machine that runs bots. If one is dirty, stop and
+report it. A Hermes or Matrix bot asked for a change does not edit files, run git,
+sync, or publish. It returns a short ready-to-paste prompt for the operator's
+coding-agent session, naming the repo and behavior to change, with no secrets.
