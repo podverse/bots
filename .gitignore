@@ -1,4 +1,10 @@
 state.json
+site.json
+decision.json
+decisions.json
+test-triage-site.json
+test-triage-decision.json
+test-triage-decisions.json
 private-findings.md
 handoffs.md
 .env
