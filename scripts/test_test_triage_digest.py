@@ -64,10 +64,14 @@ class FakeGitHub:
         self.comments = []
         self.next_issue = 1
         self.next_comment = 1
+        self.run_sha = "fedcba9876543210fedcba9876543210fedcba98"
 
     def request(self, method, path, bearer, body=None, raw=False):
         if path.startswith("/installation/repositories"):
             return {"total_count": 1, "repositories": [{"full_name": REPO}]}
+        if method == "GET" and path.startswith(f"/repos/{REPO}/actions/runs/"):
+            run_id = path.rsplit("/", 1)[1]
+            return {"id": int(run_id), "head_sha": self.run_sha}
         if path == f"/repos/{REPO}/labels" or path.startswith(f"/repos/{REPO}/labels?"):
             return [{"name": name} for name in sorted(self.labels)]
         if path.startswith(f"/repos/{REPO}/issues?"):
@@ -193,7 +197,12 @@ class TestBase(unittest.TestCase):
     def write_state(self, state):
         self.state_file.write_text(json.dumps(state))
 
-    def add_pending(self, fingerprint="test-failure/web/home-smoke/aaaaaaaaaaaa", kind="failure"):
+    def add_pending(
+        self,
+        fingerprint="test-failure/web/home-smoke/aaaaaaaaaaaa",
+        kind="failure",
+        head_sha="0123456789abcdef0123456789abcdef01234567",
+    ):
         state = self.read_state() if self.state_file.exists() else digest.new_state()
         item = {
             "kind": kind,
@@ -208,6 +217,8 @@ class TestBase(unittest.TestCase):
             "workflow": "nightly-e2e.yml",
             "artifact": "nightly-report/reports/test-run-summary.json",
         }
+        if head_sha is not None:
+            item["head_sha"] = head_sha
         state["pending"][f"101:{kind}:{fingerprint}"] = item
         state["cursor"] = "2026-12-23T00:00:00Z"
         state["cursor_target"] = "2026-12-24T00:00:00Z"
@@ -274,6 +285,7 @@ class DigestTest(TestBase):
                     "status": "completed",
                     "conclusion": "failure",
                     "head_branch": "develop",
+                    "head_sha": "1111111111111111111111111111111111111111",
                     "updated_at": "2026-12-24T06:00:00Z",
                     "html_url": f"https://github.com/{REPO}/actions/runs/101",
                 },
@@ -351,6 +363,9 @@ class DigestTest(TestBase):
         failures = [line for line in lines if line["kind"] == "failure"]
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0]["fingerprint"], self.fail_fp)
+        self.assertEqual(
+            failures[0]["head_sha"], "1111111111111111111111111111111111111111"
+        )
         self.assertNotIn("secret-value-123", out)
         self.assertNotIn("abc", out)
         self.assertNotIn(self.quarantined_fp, out)
@@ -423,6 +438,14 @@ class PublishTest(TestBase):
             "priority": "high",
             "excerpt": "AssertionError: expected 1 to be 2",
             "likely_cause": "Timing changed in the smoke fixture.",
+            "code_links": [
+                {
+                    "path": "apps/web/e2e/smoke.spec.ts",
+                    "line": 12,
+                    "end_line": 20,
+                    "note": "Failing assertion location",
+                }
+            ],
             "proposed_fix": "Fix the assertion and add a 14-day quarantine linked to #123 if it recurs.",
         }
         decision.update(overrides)
@@ -440,6 +463,15 @@ class PublishTest(TestBase):
         self.assertIn("<!-- ci-test-fingerprint: test-failure/web/home-smoke/aaaaaaaaaaaa -->", issue["body"])
         self.assertIn("`flaky` / `priority:high`", issue["body"])
         self.assertIn("https://github.com/podverse/podverse/actions/runs/101", issue["body"])
+        self.assertIn("## Related code", issue["body"])
+        self.assertIn(
+            "https://github.com/podverse/podverse/blob/"
+            "0123456789abcdef0123456789abcdef01234567/"
+            "apps/web/e2e/smoke.spec.ts#L12-L20",
+            issue["body"],
+        )
+        self.assertIn("Failing assertion location", issue["body"])
+        self.assertNotIn("/blob/develop/", issue["body"])
         self.assertIn("Proposed fix", issue["body"])
         saved = self.read_state()
         self.assertEqual(saved["pending"], {})
@@ -492,6 +524,57 @@ class PublishTest(TestBase):
         self.assertIn("REFUSED: content looks non-public", err)
         self.assertEqual(len(self.read_state()["pending"]), 1)
         self.assertEqual(len(self.fake.issues), 0)
+
+    def test_code_links_fall_back_to_run_commit_when_pending_has_no_sha(self):
+        self.add_pending(head_sha=None)
+        self.write_decision([self.file_decision()])
+        code, out, err = self.run_main(["--publish", str(self.decision_file)])
+        self.assertEqual(code, 0, err)
+        self.assertIn("FILED: #1", out)
+        body = self.fake.issues[1]["body"]
+        self.assertIn(
+            "https://github.com/podverse/podverse/blob/"
+            f"{self.fake.run_sha}/apps/web/e2e/smoke.spec.ts#L12-L20",
+            body,
+        )
+
+    def test_invalid_code_links_refuse_and_keep_pending(self):
+        self.add_pending()
+        cases = (
+            {"code_links": []},
+            {"code_links": [{"path": "../secrets.txt"}]},
+            {"code_links": [{"path": "/etc/passwd"}]},
+            {"code_links": [{"path": "apps/web/e2e/smoke.spec.ts", "line": 0}]},
+            {
+                "code_links": [
+                    {
+                        "path": "apps/web/e2e/smoke.spec.ts",
+                        "end_line": 20,
+                    }
+                ]
+            },
+            {
+                "code_links": [
+                    {
+                        "path": "apps/web/e2e/smoke.spec.ts",
+                        "note": "two\nlines",
+                    }
+                ]
+            },
+            {
+                "code_links": [
+                    {"path": f"apps/web/file{index}.ts"}
+                    for index in range(digest.MAX_CODE_LINKS + 1)
+                ]
+            },
+        )
+        for overrides in cases:
+            self.write_decision([self.file_decision(**overrides)])
+            code, out, err = self.run_main(["--publish", str(self.decision_file)])
+            self.assertEqual(code, 2, (overrides, out, err))
+            self.assertIn("REFUSED: decision code_links", err)
+            self.assertEqual(len(self.read_state()["pending"]), 1)
+            self.assertEqual(self.fake.issues, {})
 
     def test_grouped_root_cause_issue_carries_all_markers_and_dedupe(self):
         primary = "test-failure/api-integration/group-one/aaaaaaaaaaaa"

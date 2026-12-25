@@ -49,6 +49,11 @@ class SweepTest(unittest.TestCase):
         with self.assertRaises(sweep.Refuse):
             sweep._extract_model_json("not json")
 
+    def test_prompt_requests_commit_pinned_code_links(self):
+        self.assertIn('"code_links"', sweep.PROMPT)
+        self.assertIn("1 to 5 key code_links", sweep.PROMPT)
+        self.assertIn("commit-pinned links", sweep.PROMPT)
+
     def test_summary_has_counts_links_handoffs_and_no_private_text(self):
         decisions = [
             {"action": "file", "classification": "flaky"},

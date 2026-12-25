@@ -54,6 +54,11 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
 WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml$")
 ARTIFACT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+CODE_PATH_RE = re.compile(r"^[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*$")
+MAX_CODE_LINKS = 5
+MAX_CODE_LINE = 1_000_000
+MAX_CODE_NOTE = 200
 MARKER_PREFIX = "ci-test-fingerprint"
 MARKER_PARSE_RE = re.compile(r"<!--\s*ci-test-fingerprint:\s*([^\s>]+)\s*-->")
 
@@ -670,6 +675,13 @@ def _safe_fingerprint(value):
     return isinstance(value, str) and bool(FINGERPRINT_RE.fullmatch(value))
 
 
+def _normalize_commit_sha(value):
+    if not isinstance(value, str):
+        return ""
+    value = value.strip().lower()
+    return value if COMMIT_SHA_RE.fullmatch(value) else ""
+
+
 def _failure_pending_item(state, site, entry, run, failure, run_id, run_url):
     fingerprint = failure.get("fingerprint")
     if not _safe_fingerprint(fingerprint):
@@ -692,6 +704,9 @@ def _failure_pending_item(state, site, entry, run, failure, run_id, run_url):
         "workflow": entry["workflow"],
         "artifact": f"{entry['artifact']}/{entry['summary']}",
     }
+    head_sha = _normalize_commit_sha(run.get("head_sha"))
+    if head_sha:
+        item["head_sha"] = head_sha
     existing = state["issues"].get(fingerprint)
     if isinstance(existing, dict) and isinstance(existing.get("issue"), int):
         item["existing_issue"] = existing["issue"]
@@ -790,6 +805,8 @@ def _digest_lines(state, runs_examined):
                 "workflow": item.get("workflow", ""),
                 "artifact": item.get("artifact", ""),
             }
+            if isinstance(item.get("head_sha"), str):
+                line["head_sha"] = item["head_sha"]
             if isinstance(item.get("existing_issue"), int):
                 line["existing_issue"] = item["existing_issue"]
         lines.append(json.dumps(line, ensure_ascii=False, separators=(",", ":")))
@@ -1084,7 +1101,105 @@ def _issue_labels_names(issue):
     return sorted(set(names))
 
 
-def _issue_body(decision, run_url, artifact, fingerprints):
+def _validate_code_links(value):
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_CODE_LINKS:
+        raise Refuse("decision code_links is invalid")
+    links = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise Refuse("decision code_links is invalid")
+        path = entry.get("path")
+        if (
+            not isinstance(path, str)
+            or not path
+            or len(path) > 300
+            or not CODE_PATH_RE.fullmatch(path)
+            or any(part in (".", "..") for part in path.split("/"))
+        ):
+            raise Refuse("decision code_links path is invalid")
+        line = entry.get("line")
+        if line is not None and (
+            isinstance(line, bool)
+            or not isinstance(line, int)
+            or not 1 <= line <= MAX_CODE_LINE
+        ):
+            raise Refuse("decision code_links line is invalid")
+        end_line = entry.get("end_line")
+        if end_line is not None and (
+            isinstance(end_line, bool)
+            or not isinstance(end_line, int)
+            or line is None
+            or not line <= end_line <= MAX_CODE_LINE
+        ):
+            raise Refuse("decision code_links end_line is invalid")
+        note = entry.get("note", "")
+        if note is None:
+            note = ""
+        if (
+            not isinstance(note, str)
+            or len(note) > MAX_CODE_NOTE
+            or "\n" in note
+            or "\r" in note
+            or "\x00" in note
+        ):
+            raise Refuse("decision code_links note is invalid")
+        links.append(
+            {
+                "path": path,
+                "line": line,
+                "end_line": end_line,
+                "note": note.strip(),
+            }
+        )
+    return links
+
+
+def _code_link_url(repo, commit_sha, link):
+    path = urllib.parse.quote(link["path"], safe="/@+")
+    url = f"https://github.com/{repo}/blob/{commit_sha}/{path}"
+    if link.get("line") is not None:
+        url += f"#L{link['line']}"
+        if link.get("end_line") is not None:
+            url += f"-L{link['end_line']}"
+    return url
+
+
+def _code_link_line(repo, commit_sha, link):
+    url = _code_link_url(repo, commit_sha, link)
+    label = link["path"]
+    if link.get("line") is not None:
+        label += f"#L{link['line']}"
+        if link.get("end_line") is not None:
+            label += f"-L{link['end_line']}"
+    text = f"- [{label}]({url})"
+    if link.get("note"):
+        text += f" — {link['note']}"
+    return text
+
+
+def _run_commit_sha(token, repo, pending, decision, run_url):
+    pending_sha = pending.get("head_sha") if isinstance(pending, dict) else ""
+    sha = _normalize_commit_sha(pending_sha)
+    if sha:
+        return sha
+    run_id = ""
+    if isinstance(pending, dict) and pending.get("run_id") is not None:
+        run_id = str(pending.get("run_id"))
+    if not run_id and decision.get("run_id") is not None:
+        run_id = str(decision.get("run_id"))
+    if not run_id.isdigit():
+        match = re.search(r"/actions/runs/([0-9]+)$", run_url)
+        run_id = match.group(1) if match else ""
+    if not run_id.isdigit():
+        raise Refuse("run commit is unknown")
+    run = _api_request("GET", f"/repos/{repo}/actions/runs/{run_id}", token)
+    sha = _normalize_commit_sha(run.get("head_sha") if isinstance(run, dict) else "")
+    if not sha:
+        raise Refuse("run commit is unknown")
+    return sha
+
+
+def _issue_body(decision, run_url, artifact, fingerprints, repo, commit_sha):
     classification = decision["classification"]
     priority = decision["priority"]
     lines = [
@@ -1108,6 +1223,16 @@ def _issue_body(decision, run_url, artifact, fingerprints):
             "## Likely cause",
             "",
             decision["likely_cause"],
+            "",
+            "## Related code",
+            "",
+        ]
+    )
+    lines.extend(
+        _code_link_line(repo, commit_sha, link) for link in decision["code_links"]
+    )
+    lines.extend(
+        [
             "",
             "## Proposed fix",
             "",
@@ -1153,6 +1278,7 @@ def _handle_file(site, token, state, state_file, decision):
     excerpt = _required_text(decision, "excerpt", 2000, multiline=True)
     likely_cause = _required_text(decision, "likely_cause", 2000, multiline=True)
     proposed_fix = _required_text(decision, "proposed_fix", 3000, multiline=True)
+    code_links = _validate_code_links(decision.get("code_links"))
     decision = dict(
         decision,
         classification=classification,
@@ -1161,6 +1287,7 @@ def _handle_file(site, token, state, state_file, decision):
         excerpt=excerpt,
         likely_cause=likely_cause,
         proposed_fix=proposed_fix,
+        code_links=code_links,
     )
     pending_by_fp = {}
     for fp in fingerprints:
@@ -1180,6 +1307,7 @@ def _handle_file(site, token, state, state_file, decision):
         raise Refuse("decision artifact is invalid")
     public_text = "\n".join(
         [title, excerpt, likely_cause, proposed_fix, f"{run_url}\n{artifact}"]
+        + [f"{link['path']}\n{link['note']}" for link in code_links]
     )
     scan_public_text(public_text)
     labels = ["ci-test-bot", f"priority:{priority}"]
@@ -1213,7 +1341,8 @@ def _handle_file(site, token, state, state_file, decision):
         complete_pending(state, existing_fp, decision.get("run_id"))
         save_state(state_file, state)
         return f"EXISTING_CLOSED: #{existing['number']} {issue_url} fingerprint={existing_fp}"
-    body = _issue_body(decision, run_url, artifact, fingerprints)
+    commit_sha = _run_commit_sha(token, site["repo"], pending, decision, run_url)
+    body = _issue_body(decision, run_url, artifact, fingerprints, site["repo"], commit_sha)
     created = _api_request(
         "POST",
         f"/repos/{site['repo']}/issues",
