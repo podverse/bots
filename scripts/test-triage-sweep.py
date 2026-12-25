@@ -35,10 +35,15 @@ include prose, markdown, or a code fence.
 
 For each pending digest item, make one decision:
 
-- {"action":"file","fingerprint":"...","related_fingerprints":["..."],"title":"...","classification":"bad-test|flaky|product-bug|infra|unknown","priority":"high|medium|low","excerpt":"...","likely_cause":"...","proposed_fix":"..."}
+- {"action":"file","fingerprint":"...","related_fingerprints":["..."],"title":"...","classification":"bad-test|flaky|product-bug|infra|unknown","priority":"high|medium|low","excerpt":"...","likely_cause":"...","code_links":[{"path":"apps/example/src/file.ts","line":42,"end_line":55,"note":"short reason"}],"proposed_fix":"..."}
   Use for a failure or root-cause group that needs one public issue. Every issue
   needs a concrete proposed fix. A quarantine proposal includes expiry (at most
   14 days) and a linked issue. Product bugs get an implementation direction.
+  Include 1 to 5 key code_links: repository-relative paths, optional line or
+  line range, and a short note on why the operator should look there. Pick the
+  failing file from the digest when present plus the likely source or config
+  files the cause or fix touches. Do not list every file and do not include
+  URLs; the publish script builds commit-pinned links from the run commit.
   Priorities: high when a deploy gate is blocked or the path is critical,
   medium when it is worth fixing this week, low otherwise.
 - {"action":"comment","fingerprint":"...","issue":123,"reason":"changed|recovered|still-broken","body":"..."}
