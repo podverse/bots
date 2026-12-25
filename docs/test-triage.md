@@ -67,11 +67,13 @@ computer. Defaults are under `~/.hermes/jobs/podverse-ci-triage/`:
 | `handoffs.md` | Operator handoffs with short safe titles |
 | `decisions.json` | Decision file written by the model |
 
-Copy `test-triage-digest.py`, `publish-test-issue.sh`,
-`comment-test-issue.sh`, and `test-triage-site.sh` into the job's scripts or
-`bin` directory. The scripts refuse a site, state, decision, or key path inside
-the public repository. Never commit state, findings, handoffs, decisions,
-cached reports, keys, or tokens.
+Copy `test-triage-digest.py`, `test-triage-sweep.py`,
+`publish-test-issue.sh`, `comment-test-issue.sh`, and `test-triage-site.sh`
+into the job's scripts or `bin` directory. Install the schedule as the
+`test-triage-sweep.py` script (every 30 minutes or daily after nightly). The
+scripts refuse a site, state, decision, or key path inside the public
+repository. Never commit state, findings, handoffs, decisions, cached reports,
+keys, or tokens.
 
 Required environment or profile `.env` and OpenBao key names only, never
 values:
@@ -118,12 +120,19 @@ a decision that a script processes. Pending items stay in `state.json` so a
 retry is idempotent. `--dry-run` prints the digest without changing state.
 
 The model writes a JSON decision file outside the repository, then the job
-runs both scripts on it:
+runs both scripts on it. `test-triage-sweep.py` runs one scheduled sweep:
+digest, profile model decision request, publish/comment scripts, and a concise
+room summary. Pending failures can be bounded with `TEST_TRIAGE_MAX_ITEMS`
+when a backlog should be processed in batches.
 
 ```bash
 TEST_TRIAGE_SITE=/path/outside/repo/site.json \
 TEST_TRIAGE_STATE_FILE=/path/outside/repo/state.json \
 python3 scripts/test-triage-digest.py --dry-run
+
+TEST_TRIAGE_SITE=/path/outside/repo/site.json \
+TEST_TRIAGE_STATE_FILE=/path/outside/repo/state.json \
+python3 scripts/test-triage-sweep.py
 
 TEST_TRIAGE_SITE=/path/outside/repo/site.json \
 TEST_TRIAGE_STATE_FILE=/path/outside/repo/state.json \
