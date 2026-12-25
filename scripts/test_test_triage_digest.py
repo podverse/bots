@@ -357,7 +357,7 @@ class DigestTest(TestBase):
         recoveries = [line for line in lines if line["kind"] == "recovered"]
         self.assertEqual([line["fingerprint"] for line in recoveries], [self.old_fp])
         self.assertEqual(recoveries[0]["issue"], 7)
-        self.assertNotIn(self.skipped_fp, out)
+        self.assertNotIn(self.skipped_fp, [line["fingerprint"] for line in recoveries])
         saved = self.read_state()
         self.assertEqual(saved["cursor"], "")
         self.assertEqual(saved["cursor_target"], "2026-12-24T08:00:00Z")
@@ -492,6 +492,43 @@ class PublishTest(TestBase):
         self.assertIn("REFUSED: content looks non-public", err)
         self.assertEqual(len(self.read_state()["pending"]), 1)
         self.assertEqual(len(self.fake.issues), 0)
+
+    def test_grouped_root_cause_issue_carries_all_markers_and_dedupe(self):
+        primary = "test-failure/api-integration/group-one/aaaaaaaaaaaa"
+        related = "test-failure/api-integration/group-two/bbbbbbbbbbbb"
+        self.add_pending(primary)
+        self.add_pending(related)
+        decision = self.file_decision(
+            fingerprint=primary,
+            title="Shared root cause",
+            classification="product-bug",
+            priority="medium",
+            related_fingerprints=[related],
+        )
+        self.write_decision([decision])
+        code, out, err = self.run_main(["--publish", str(self.decision_file)])
+        self.assertEqual(code, 0, err)
+        self.assertIn("FILED: #1", out)
+        issue = self.fake.issues[1]
+        self.assertIn(digest._marker(primary), issue["body"])
+        self.assertIn(digest._marker(related), issue["body"])
+        saved = self.read_state()
+        self.assertEqual(saved["pending"], {})
+        self.assertEqual(saved["issues"][primary]["issue"], 1)
+        self.assertEqual(saved["issues"][related]["issue"], 1)
+        self.add_pending(related)
+        self.write_decision(
+            [
+                self.file_decision(
+                    fingerprint=related,
+                    run_url="https://github.com/podverse/podverse/actions/runs/101",
+                )
+            ]
+        )
+        code, out, err = self.run_main(["--publish", str(self.decision_file)])
+        self.assertEqual(code, 0, err)
+        self.assertIn("ALREADY_OPEN: #1", out)
+        self.assertEqual(len(self.fake.issues), 1)
 
     def test_private_and_handoff_stay_outside_issue_and_output(self):
         fp1 = "test-failure/web/home-smoke/aaaaaaaaaaaa"

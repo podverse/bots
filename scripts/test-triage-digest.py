@@ -739,16 +739,28 @@ def _digest_lines(state, runs_examined):
     pending = state["pending"]
     if not pending:
         return []
-    lines = [
-        json.dumps(
+    open_issues = []
+    for fingerprint, issue in sorted(state["issues"].items()):
+        if not isinstance(issue, dict) or issue.get("recovered") is True:
+            continue
+        open_issues.append(
             {
-                "kind": "sweep",
-                "runs_examined": runs_examined,
-                "pending": len(pending),
-            },
-            separators=(",", ":"),
+                "issue": issue.get("issue"),
+                "url": issue.get("url", ""),
+                "title": issue.get("title", ""),
+                "fingerprint": fingerprint,
+                "suite": issue.get("suite", ""),
+                "classification": issue.get("classification", ""),
+            }
         )
-    ]
+    header = {
+        "kind": "sweep",
+        "runs_examined": runs_examined,
+        "pending": len(pending),
+    }
+    if open_issues:
+        header["open_issues"] = open_issues[:100]
+    lines = [json.dumps(header, separators=(",", ":"))]
     for key in sorted(pending):
         item = pending[key]
         if not isinstance(item, dict):
@@ -1072,7 +1084,7 @@ def _issue_labels_names(issue):
     return sorted(set(names))
 
 
-def _issue_body(decision, run_url, artifact, fingerprint):
+def _issue_body(decision, run_url, artifact, fingerprints):
     classification = decision["classification"]
     priority = decision["priority"]
     lines = [
@@ -1101,17 +1113,34 @@ def _issue_body(decision, run_url, artifact, fingerprint):
             "",
             decision["proposed_fix"],
             "",
-            _marker(fingerprint),
-            "",
         ]
     )
+    for fingerprint in fingerprints:
+        lines.append(_marker(fingerprint))
+    lines.append("")
     return "\n".join(lines)
+
+
+def _group_fingerprints(decision, primary):
+    related = decision.get("related_fingerprints", [])
+    if related is None:
+        related = []
+    if not isinstance(related, list) or len(related) > 100:
+        raise Refuse("decision related_fingerprints is invalid")
+    fingerprints = [primary]
+    for item in related:
+        if not _safe_fingerprint(item):
+            raise Refuse("decision related_fingerprints is invalid")
+        if item not in fingerprints:
+            fingerprints.append(item)
+    return fingerprints
 
 
 def _handle_file(site, token, state, state_file, decision):
     fingerprint = decision.get("fingerprint")
     if not _safe_fingerprint(fingerprint):
         raise Refuse("decision fingerprint is invalid")
+    fingerprints = _group_fingerprints(decision, fingerprint)
     classification = decision.get("classification")
     if classification not in CLASSIFICATIONS:
         raise Refuse("decision classification is invalid")
@@ -1133,7 +1162,14 @@ def _handle_file(site, token, state, state_file, decision):
         likely_cause=likely_cause,
         proposed_fix=proposed_fix,
     )
-    pending = _match_pending(state, fingerprint, decision.get("run_id"))
+    pending_by_fp = {}
+    for fp in fingerprints:
+        found = _match_pending(state, fp, decision.get("run_id"))
+        if isinstance(found, dict):
+            pending_by_fp[fp] = found
+    pending = pending_by_fp.get(fingerprint)
+    if pending is None and pending_by_fp:
+        pending = next(iter(pending_by_fp.values()))
     run_url = decision.get("run_url") or (pending or {}).get("run_url") or ""
     if not isinstance(run_url, str) or not re.fullmatch(
         rf"https://github\.com/{re.escape(site['repo'])}/actions/runs/[0-9]+", run_url
@@ -1150,21 +1186,34 @@ def _handle_file(site, token, state, state_file, decision):
     if classification == "flaky":
         labels.append("flaky-test")
     _required_labels(site["repo"], token, labels)
-    existing = _find_fingerprint_issue(token, site["repo"], fingerprint)
+    existing = None
+    existing_fp = ""
+    for fp in fingerprints:
+        found = _find_fingerprint_issue(token, site["repo"], fp)
+        if not found:
+            continue
+        if existing is None or (found.get("state") == "open" and existing.get("state") != "open"):
+            existing = found
+            existing_fp = fp
+        if found.get("state") == "open":
+            break
     if existing:
         issue_url = existing.get("url") or f"https://github.com/{site['repo']}/issues/{existing['number']}"
         if existing["state"] == "open":
-            issue_update = state["issues"].setdefault(fingerprint, {})
-            if isinstance(issue_update, dict):
-                issue_update.setdefault("issue", existing["number"])
-                issue_update["recovered"] = False
-            complete_pending(state, fingerprint, decision.get("run_id"))
+            for fp in fingerprints:
+                issue_update = state["issues"].setdefault(fp, {})
+                if isinstance(issue_update, dict):
+                    issue_update.setdefault("issue", existing["number"])
+                    issue_update.setdefault("url", issue_url)
+                    issue_update["recovered"] = False
+            for fp in fingerprints:
+                complete_pending(state, fp, decision.get("run_id"))
             save_state(state_file, state)
-            return f"ALREADY_OPEN: #{existing['number']} {issue_url} fingerprint={fingerprint}"
-        complete_pending(state, fingerprint, decision.get("run_id"))
+            return f"ALREADY_OPEN: #{existing['number']} {issue_url} fingerprint={existing_fp}"
+        complete_pending(state, existing_fp, decision.get("run_id"))
         save_state(state_file, state)
-        return f"EXISTING_CLOSED: #{existing['number']} {issue_url} fingerprint={fingerprint}"
-    body = _issue_body(decision, run_url, artifact, fingerprint)
+        return f"EXISTING_CLOSED: #{existing['number']} {issue_url} fingerprint={existing_fp}"
+    body = _issue_body(decision, run_url, artifact, fingerprints)
     created = _api_request(
         "POST",
         f"/repos/{site['repo']}/issues",
@@ -1181,31 +1230,34 @@ def _handle_file(site, token, state, state_file, decision):
         f"https://github.com/{site['repo']}/issues/"
     ):
         issue_url = f"https://github.com/{site['repo']}/issues/{issue_number}"
-    workflow = ""
-    suite = ""
-    platform = ""
-    if isinstance(pending, dict):
-        workflow = pending.get("workflow", "")
-        suite = pending.get("suite", "")
-        platform = pending.get("platform", "")
-    if not suite:
-        parts = fingerprint.split("/")
-        if len(parts) > 2 and parts[0] == "test-failure":
-            suite = parts[1]
-    state["issues"][fingerprint] = {
-        "issue": issue_number,
-        "url": issue_url,
-        "workflow": workflow,
-        "suite": suite,
-        "platform": platform,
-        "classification": classification,
-        "priority": priority,
-        "opened_at": int(time.time()),
-        "recovered": False,
-    }
-    complete_pending(state, fingerprint, decision.get("run_id"))
+    for fp in fingerprints:
+        matched = pending_by_fp.get(fp)
+        workflow = matched.get("workflow", "") if isinstance(matched, dict) else ""
+        suite = matched.get("suite", "") if isinstance(matched, dict) else ""
+        platform = matched.get("platform", "") if isinstance(matched, dict) else ""
+        if not suite:
+            parts = fp.split("/")
+            if len(parts) > 2 and parts[0] == "test-failure":
+                suite = parts[1]
+        state["issues"][fp] = {
+            "issue": issue_number,
+            "url": issue_url,
+            "title": title,
+            "workflow": workflow,
+            "suite": suite,
+            "platform": platform,
+            "classification": classification,
+            "priority": priority,
+            "opened_at": int(time.time()),
+            "recovered": False,
+        }
+        complete_pending(state, fp, decision.get("run_id"))
     save_state(state_file, state)
-    return f"FILED: #{issue_number} {issue_url} fingerprint={fingerprint} classification={classification}"
+    grouped = f" grouped={len(fingerprints)}" if len(fingerprints) > 1 else ""
+    return (
+        f"FILED: #{issue_number} {issue_url} fingerprint={fingerprint} "
+        f"classification={classification}{grouped}"
+    )
 
 
 def _handle_private(state, state_file, decision):

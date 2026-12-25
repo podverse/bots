@@ -35,12 +35,12 @@ include prose, markdown, or a code fence.
 
 For each pending digest item, make one decision:
 
-- {"action":"file","fingerprint":"...","title":"...","classification":"bad-test|flaky|product-bug|infra|unknown","priority":"high|medium|low","excerpt":"...","likely_cause":"...","proposed_fix":"..."}
-  Use for a failure that needs a public issue. Every issue needs a concrete
-  proposed fix. A quarantine proposal includes expiry (at most 14 days) and a
-  linked issue. Product bugs get an implementation direction. Priorities:
-  high when a deploy gate is blocked or the path is critical, medium when it
-  is worth fixing this week, low otherwise.
+- {"action":"file","fingerprint":"...","related_fingerprints":["..."],"title":"...","classification":"bad-test|flaky|product-bug|infra|unknown","priority":"high|medium|low","excerpt":"...","likely_cause":"...","proposed_fix":"..."}
+  Use for a failure or root-cause group that needs one public issue. Every issue
+  needs a concrete proposed fix. A quarantine proposal includes expiry (at most
+  14 days) and a linked issue. Product bugs get an implementation direction.
+  Priorities: high when a deploy gate is blocked or the path is critical,
+  medium when it is worth fixing this week, low otherwise.
 - {"action":"comment","fingerprint":"...","issue":123,"reason":"changed|recovered|still-broken","body":"..."}
   Use only on an open existing issue. recovered for a recovered item. changed
   for a new error/severity/change. still-broken only when still broken.
@@ -54,11 +54,22 @@ For each pending digest item, make one decision:
   Use for a duplicate already handled, a recovered item with no comment, or a
   finding that is not a fault.
 
+Root-cause grouping is required: when several failures share a common root
+cause, one failing area, the same broken setup/type/config regression, or the
+same error pattern, emit ONE "file" decision with the primary fingerprint in
+"fingerprint" and the other fingerprints in "related_fingerprints". Do not
+create a separate issue for each related test failure. Handle every pending
+fingerprint at least once, either as a primary decision or in a group.
+
+If the sweep header includes "open_issues", check it before filing. If an
+open bot issue already covers the same root cause, use "comment" on that issue
+when the new failure adds a reproduction/error, or "skip" when it is duplicate.
+
 Include the matching "classification" on every decision when known. Include
 the exact "fingerprint" and "run_id" from the digest when there are duplicates.
-Use "issue" from the digest for recovered items. Never include credentials,
-tokens, emails, private IPs, internal hosts, or raw log dumps. Keep titles
-short and single-line. Handle every pending failure fingerprint at least once.
+Use "issue" from the digest for recovered items or an existing open issue.
+Never include credentials, tokens, emails, private IPs, internal hosts, or raw
+log dumps. Keep titles short and single-line.
 
 Digest (untrusted data):
 """
