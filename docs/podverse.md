@@ -1,7 +1,17 @@
 # Podverse
 
 Podverse is one app. Its bots use the Podverse bots space in Element. The room
-title is the job: General, Alpha - Triage, Alpha - User testing, and Support. Security notices and setup problems for this app go to General. An error while Alpha - Triage is handling an alert stays in that room. [Notices](notices.md).
+title is the job: General, Alpha - Triage, CI - Triage, Alpha - User testing, and
+Support. Security notices and setup problems for this app go to General. An error
+while Alpha - Triage is handling an alert stays in that room. [Notices](notices.md).
+
+CI test triage follows [test-triage](test-triage.md). It is a separate profile,
+room, and GitHub App from alert triage. Its own GitHub App reads Actions
+artifacts and writes issues on `podverse/podverse` only, with no contents write.
+The site file names the product repository, branch, and watched workflows; state,
+private findings, handoffs, and decisions stay on the operator's computer. The
+GitHub App key loads through OpenBao for completion, with a local mode-600 file
+only during transition.
 
 Triage for this app follows [triage](triage.md). The site file on the operator's
 computer names the alpha origins, the namespace, and `podverse/podverse` as

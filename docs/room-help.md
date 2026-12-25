@@ -18,6 +18,9 @@ the MetaBoost GitHub App. Alpha - Triage in the MetaBoost bots space may hold
 the MetaBoost alpha alert topic, the MetaBoost alpha triage Tailscale auth
 key, and the MetaBoost alpha triage GitHub App key. It does not hold a
 Podverse topic or the Podverse GitHub App.
+CI - Triage in the Podverse bots space may hold the CI test-triage GitHub App
+key and its site/state path configuration. It does not hold the alert topic,
+a Tailscale auth key, a MetaBoost credential, or a personal GitHub token.
 Alpha - User testing may hold the model provider key, the alpha sim password,
 and the alpha sim refresh tokens. It does not hold an alert topic or a GitHub
 App. A personal GitHub account is not a credential for these rooms.

@@ -1,0 +1,25 @@
+{
+  "product": "podverse",
+  "repo": "podverse/podverse",
+  "branch": "develop",
+  "workflows": [
+    {
+      "workflow": "nightly-e2e.yml",
+      "branch": "develop",
+      "artifact": "nightly-report",
+      "summary": "reports/test-run-summary.json"
+    },
+    {
+      "workflow": "publish-staging.yml",
+      "branch": "staging",
+      "artifact": "smoke-report",
+      "summary": "test-run-summary.json"
+    },
+    {
+      "workflow": "ci.yml",
+      "branch": "*",
+      "artifact": "smoke-report",
+      "summary": "test-run-summary.json"
+    }
+  ]
+}

@@ -8,7 +8,7 @@ fail=0
 while IFS= read -r path; do
   base="$(basename "$path")"
   case "$base" in
-    state.json|private-findings.md|handoffs.md|*.env|*.pem|*.p8|*.key)
+    state.json|site.json|decision.json|decisions.json|test-triage-site.json|test-triage-decision.json|test-triage-decisions.json|private-findings.md|handoffs.md|*.env|*.pem|*.p8|*.key)
       echo "refused state or secret file: $path" >&2
       fail=1
       ;;

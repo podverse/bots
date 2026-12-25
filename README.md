@@ -48,6 +48,7 @@ The operator brings the computer. These choices are fixed:
 | Job | What it does |
 | --- | --- |
 | [Triage](docs/triage.md) | Reads the Podverse alert topic, checks that namespace read-only, and opens a GitHub issue or keeps the finding private. [App notes](docs/podverse.md). |
+| [CI test triage](docs/test-triage.md) | Sweeps failed nightly and smoke runs, classifies failures, and opens or updates deduped issues with proposed fixes. |
 | [User testing](docs/user-testing.md) | Runs the alpha listener script once a day and posts a short summary. The script decides every request. |
 
 ## MetaBoost
