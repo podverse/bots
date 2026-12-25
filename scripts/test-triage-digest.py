@@ -401,6 +401,24 @@ def mint_jwt(app_id, key_text):
     return f"{header}.{payload}.{_b64(signed.stdout)}"
 
 
+def _strip_authorization(request):
+    for container in (request.headers, request.unredirected_hdrs):
+        for key in list(container):
+            if key.lower() == "authorization":
+                del container[key]
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_request is not None:
+            old_host = urllib.parse.urlsplit(req.full_url).netloc
+            new_host = urllib.parse.urlsplit(newurl).netloc
+            if new_host != old_host:
+                _strip_authorization(new_request)
+        return new_request
+
+
 def _api_request(method, path, bearer, body=None, raw=False):
     url = path if path.startswith("http") else API_BASE + path
     headers = {
@@ -588,7 +606,24 @@ def _select_artifact(artifacts, name):
 
 def _download_artifact(token, repo, artifact_id):
     path = f"/repos/{repo}/actions/artifacts/{artifact_id}/zip"
-    data = _api_request("GET", path, token, raw=True)
+    url = API_BASE + path
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "podverse-ci-triage",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    try:
+        with opener.open(request, timeout=60) as response:
+            data = response.read(MAX_ARTIFACT_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        raise Refuse(f"GitHub API {exc.code} for {path}")
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise Refuse("GitHub API is unavailable")
     if len(data) > MAX_ARTIFACT_BYTES:
         raise Refuse("report artifact is too large")
     return data

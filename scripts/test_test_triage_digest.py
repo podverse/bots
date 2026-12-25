@@ -9,6 +9,7 @@ import os
 import tempfile
 import time
 import unittest
+import urllib.request
 import zipfile
 from pathlib import Path
 from unittest import mock
@@ -690,6 +691,32 @@ class CommentTest(TestBase):
 
 class SafetyTest(TestBase):
     mock_token = False
+
+    def test_redirect_handler_strips_auth_only_across_hosts(self):
+        handler = digest._SafeRedirectHandler()
+        original = urllib.request.Request(
+            "https://api.github.com/repos/podverse/podverse/actions/artifacts/1/zip",
+            headers={"Authorization": "Bearer secret", "Accept": "application/json"},
+        )
+        redirected = handler.redirect_request(
+            original,
+            io.BytesIO(),
+            302,
+            "Found",
+            {"Location": "https://productionresultssa11.blob.core.windows.net/a/zip"},
+            "https://productionresultssa11.blob.core.windows.net/a/zip",
+        )
+        self.assertIsNotNone(redirected)
+        self.assertNotIn("Authorization", {key.lower() for key in redirected.headers})
+        same_host = handler.redirect_request(
+            original,
+            io.BytesIO(),
+            302,
+            "Found",
+            {"Location": "https://api.github.com/other"},
+            "https://api.github.com/other",
+        )
+        self.assertIn("Authorization", same_host.headers)
 
     def test_permissions_and_repository_selection(self):
         digest.check_permissions(
