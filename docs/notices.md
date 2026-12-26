@@ -9,8 +9,8 @@ MetaBoost notice is not posted in the Podverse space.
 | A security notice for that app | That app's General room |
 | Setup is wrong for that app, and the problem is broader than one job | That app's General room |
 | A job fails while doing that job | That job's room |
-| An app credential expires within 7 days, or the shared rotation date has passed | That app's General room |
-| A credential that is not tied to one app expires within 7 days, or the shared rotation date has passed | The operator's own General room |
+| An app credential is due within 7 days, or its due date has passed | That app's General room |
+| A credential that is not tied to one app is due within 7 days, or its due date has passed | The operator's own General room |
 
 An Alpha - Triage alert line stays in that room. An error while that job is
 handling an alert stays there too. A topic that is not saved, a site file that
@@ -19,11 +19,13 @@ that app's General room. A missing site file stays quiet until issue filing star
 The text names the problem. It does not include a topic URL, a token, or a
 room id.
 
-90-day credentials rotate on one date, together. A reminder is daily, starting
-7 days before that date, and it continues each day after the date until the
-date moves. The reminder names the credential and does not include its value.
-An app's reminder stays in that app's General room. A credential that is not
-tied to one app is reminded in the operator's own General room.
+Each long-lived credential or token has a due date. The 90-day credentials
+rotate on one shared date, together; another item may use its own due date. A
+reminder is daily, starting 7 days before its due date, and continues each day
+after the date until the date moves or the item is removed. The reminder names
+the credential and does not include its value. An app's reminder stays in that
+app's General room. A credential that is not tied to one app is reminded in the
+operator's own General room.
 
 The operator's own machine notices are not this repository. They go to the
 operator's own General room, not into an app room and not into a job room.
