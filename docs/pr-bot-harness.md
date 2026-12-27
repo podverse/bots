@@ -1,0 +1,225 @@
+# Shared PR-bot harness
+
+This repository has two bot classes:
+
+- **Read-only triage and observer bots** read alerts, logs, and repositories. Their
+  checkouts on the computer that runs bots stay read-only, and they never push
+  branches or open pull requests.
+- **Passive PR-authoring maintenance bots** (`code-cleaner`, `security-scanner`,
+  `guidance-auditor`, `docs-sync`, `ci-optimizer`, `dep-hygiene`, `test-gaps`)
+  scan repositories on a schedule and publish small, focused changes through the
+  deterministic harness in this document. They use isolated scratch clones,
+  never touch read-only checkouts, never open draft PRs, and never merge.
+
+Both classes follow `AGENTS.md`: repository checkouts on a bot computer are
+read-only, runtime state stays outside this repository, and model output is data
+until deterministic scripts validate it.
+
+## Model and identity
+
+All passive PR bots use **DeepSeek V4.1 Flash 1214**
+(`opencode-go/deepseek-v4.1-flash`) through Hermes Agent, following
+`hermes-one-job`: one Hermes profile, one Element room, and one job directory per
+role and Element space.
+
+| Role | Profile (both spaces) | Element room title | Job directory |
+| --- | --- | --- | --- |
+| `code-cleaner` | `podverse-code-cleaner` / `metaboost-code-cleaner` | Code Cleaner | `~/.hermes/jobs/<profile>/` |
+| `security-scanner` | `podverse-security-scanner` / `metaboost-security-scanner` | Security Scanner | `~/.hermes/jobs/<profile>/` |
+| `guidance-auditor` | `podverse-guidance-auditor` / `metaboost-guidance-auditor` | Guidance Auditor | `~/.hermes/jobs/<profile>/` |
+| `docs-sync` | `podverse-docs-sync` / `metaboost-docs-sync` | Docs Sync | `~/.hermes/jobs/<profile>/` |
+| `ci-optimizer` | `podverse-ci-optimizer` / `metaboost-ci-optimizer` | CI Optimizer | `~/.hermes/jobs/<profile>/` |
+| `dep-hygiene` | `podverse-dep-hygiene` / `metaboost-dep-hygiene` | Dep Hygiene | `~/.hermes/jobs/<profile>/` |
+| `test-gaps` | `podverse-test-gaps` / `metaboost-test-gaps` | Test Gaps | `~/.hermes/jobs/<profile>/` |
+
+The production profile prefix and room assignment are derived from the site
+entry's `space` field:
+
+- **MetaBoost bots** space (`metaboost-*` profiles): `podverse/metaboost`,
+  `podverse/metaboost-registry`, `v4v-io/metaboost-registry`, `v4v-io/metaboost.cc`.
+- **Podverse bots** space (`podverse-*` profiles): `podverse/podverse`,
+  `podverse/org-shared`, `podverse/bots`, `podverse/partytime`,
+  `podverse/renovate-config`, `podverse/k.podcastdj.com`, `podverse/pv-nixos-flake`,
+  `v4v-io/v4v.io`.
+
+An error or result while a job runs stays in that role's room. Security notices
+for an app and setup problems broader than one job go to that app's **General**
+room. A sensitive finding alert is redacted in the role room and cross-notified
+to the app's General room; it never includes the finding text.
+
+## Site file
+
+[docs/pr-bot-site.example.json](pr-bot-site.example.json) shows the shape. Copy it
+outside this repository to the operator's computer and fill in each repository's
+real deterministic check commands. A site file inside any checkout is refused.
+
+Each repository entry requires:
+
+| Field | Meaning |
+| --- | --- |
+| `repo` | `owner/name` in the organization inventory |
+| `space` | `podverse` or `metaboost`; validated against the routing list |
+| `default_branch` | Branch the bot clones and targets for PRs |
+| `public` | Boolean public/private flag |
+| `checks` | Non-empty ordered list of deterministic verification commands |
+| `exclude_paths` | Optional extra path patterns this repo forbids |
+
+`model` must be `opencode-go/deepseek-v4.1-flash` when present. A missing check
+list, duplicate repo, invalid branch, or repo routed to the wrong space is
+refused.
+
+## Isolation and path guardrails
+
+Every run clones an isolated scratch clone under the profile's job directory
+(`~/.hermes/jobs/<profile>/scratch/<repo>`) outside every checkout, and deletes
+it after the run. The harness never writes to the read-only triage or product
+checkouts.
+
+The shared guardrails always refuse `.env*`, private keys and certificates,
+SOPS/secret directories, SQL migrations, runtime state files
+(`state.json`, `site.json`, `decision(s).json`, `private-findings.md`,
+`handoffs.md`), `.git`, and `.llm`. Lockfiles are refused for every role except
+`dep-hygiene`. A site entry can add more `exclude_paths`.
+
+## Deterministic verification gate
+
+Before any push or PR, the runner:
+
+1. Validates the site and state paths are outside the repository.
+2. Checks the open-PR cap and confirms the bot branch does not already exist.
+3. Applies the model's patch, then validates every changed path against the
+   guardrails and optional role validator.
+4. Scans the PR title and body with the shared redaction scanner.
+5. Runs every configured check command in order inside the scratch clone with a
+   bounded timeout.
+
+Any nonzero exit, timeout, missing command, redaction hit, or invalid path aborts
+the run. No branch is pushed and no PR is opened. The failure is recorded in the
+local state file's `last_failure` field (role, repo, stage, check index, exit
+code) without storing secret output. The gate is fail-closed and has no model
+repair retry.
+
+Run the dry-run mode to validate the site, routing, and profile without network
+access or state changes:
+
+```bash
+python3 scripts/pr-bots/pr_bot_run.py \
+  --site /path/outside/repo/site.json \
+  --state /path/outside/repo/state.json \
+  --role code-cleaner \
+  --repo podverse/podverse \
+  --dry-run
+```
+
+## Redaction and privacy
+
+`pr_bot_common.py` centralizes the public-text scanner used by `publish_pr.py`
+and `publish_issue.py`. It refuses secret-shaped text using the existing publish
+patterns (GitHub tokens, personal access tokens, Tailscale keys, JWTs, private
+key headers, URL credentials, password/secret/token assignments, bearer tokens,
+ntfy topics, tailnet names, private IPs, and emails) and optionally runs
+`gitleaks` when installed. A match fails closed, reports only the pattern name,
+and never echoes the matched value. The scanner covers PR titles and bodies,
+issue titles and bodies, issue comments, and role summaries.
+
+Sensitive security findings stay off public PRs and issues. The runner appends
+full details to `private-findings.md` in the profile's job directory (mode 600,
+outside the repository) and emits only a redacted count/fingerprint/classification
+summary. The model never receives credentials and never runs `git push` or `gh`.
+
+## Throttling, rotation, and deduplication
+
+- **Open PR cap:** at most **3 open PRs per bot role per repository**, counted
+  from open PRs whose head branch starts with `bot/<role>/`. At cap, the bot
+  skips new PRs and branch pushes for that repo; deduped issues and private
+  security escalations are still allowed.
+- **Rotation cursor:** `state.json` outside the repository tracks the next
+  repository and directory slice so each role sweeps the whole inventory over
+  time. `pr_bot_run.py` advances the cursor after a completed pass.
+- **Fingerprint cooldowns:** issue decisions record a fingerprint keyed by repo,
+  role, and stable fingerprint to suppress immediate duplicates; existing issues
+  are also checked through the GitHub issue search using a hidden marker.
+- **Locking/dedupe:** the publish layer checks for an existing open issue with the
+  same marker, comments instead of duplicating when new information is provided,
+  and never reopens a closed issue. A closed fingerprint reports
+  `EXISTING_CLOSED`.
+
+## GitHub App publish layer
+
+There is one GitHub App per space:
+
+- **Podverse PR-bot App**, installed on the Podverse space repositories.
+- **MetaBoost PR-bot App**, installed on the MetaBoost space repositories.
+
+Each App has minimum permissions: **Contents: read/write**, **Pull requests:
+read/write**, **Issues: read/write**, and **Metadata: read**. Protected branches
+(`main`, `develop`, `staging`, default branches) remain enforced by GitHub
+Rulesets; bots only push branches named `bot/<role>/<slug>` (lowercase kebab
+slug), never force-push, and never merge.
+
+Credentials stay on the operator's computer and in OpenBao under
+`secret/bots/air`:
+
+- `podverse-pr-bot_env` and `podverse-pr-bot_github_app_pem`
+- `metaboost-pr-bot_env` and `metaboost-pr-bot_github_app_pem`
+
+The env value holds only configuration such as `PR_BOT_APP_ID` and
+`PR_BOT_INSTALLATION_ID`; the private key is stored separately in the
+`*_github_app_pem` key. Scripts resolve credentials from the profile environment
+first (generic `PR_BOT_*` or space-specific `PODVERSE_PR_BOT_*` /
+`METABOOST_PR_BOT_*`), then fall back to `bao kv get` on the OpenBao path. They
+mint a short-lived GitHub App JWT and a `ghs_` installation token, refuse
+personal tokens, keep the token out of argv, and never print or commit it.
+
+Publishing behavior:
+
+- `publish_pr.py` composes a ready-for-review PR body with the explanation and
+  passed checks, pushes the bot branch over HTTPS with the installation token,
+  opens a **ready** PR (`draft: false`), and refuses secret-shaped or empty text.
+- `publish_issue.py` opens a deduped issue with a hidden
+  `<!-- pr-bot: <role> fingerprint: <fingerprint> -->` marker or comments on an
+  existing open issue. Uncertain or operator-preference findings go to issues;
+  sensitive findings stay private.
+- The model never opens PRs or issues directly and never holds the App key.
+
+## Role plugins
+
+Individual bot plans add role modules under `scripts/pr-bots/roles/`. A role
+module exports a `PROMPT` string (or `build_prompt(repo=..., role=...)`) and may
+export `validate_patch(decision, changed_paths)` to reject role-specific diffs.
+The runner loads `scripts/pr-bots/roles/<role_with_underscores>.py`, asks the
+Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
+`private`, or `skip` actions.
+
+## Operator setup checklist
+
+1. Create the two GitHub Apps (one per space) with the permissions above and
+   install each on its repository inventory only.
+2. Store each App's env/key in OpenBao `secret/bots/air` under the four keys
+   above; verify `bao status` and that profiles load credential names without
+   printing values. Local mode-600 key files are transition fallback only until
+   OpenBao is live and verified.
+3. Create the Element spaces and rooms from the mapping table, with each room
+   assigned to its own Hermes profile and job directory.
+4. Copy the site example outside the repository, fill in real check commands,
+   and place state/private findings beside the job directory on the operator
+   computer.
+5. Wire the schedule/profile scripts, run the harness dry-run against
+   `podverse/podverse` and `podverse/metaboost`, then run a first live pass and
+   verify redaction, cap, and clean scratch cleanup.
+6. For a newly added nextgen repository, add it to
+   `org-shared/docs/BRANCH-PROTECTION.md`, install the applicable PR-bot App, and
+   add the matching site inventory entry with the correct space routing. Do not
+   enroll archived or legacy v4 repositories.
+
+## Tests
+
+Run the shared unit tests and public-repo guard:
+
+```bash
+python3 scripts/pr-bots/test_pr_bot_common.py
+python3 scripts/pr-bots/test_pr_bot_run.py
+python3 scripts/pr-bots/test_publish_pr.py
+python3 scripts/pr-bots/test_publish_issue.py
+bash scripts/check-public.sh
+```

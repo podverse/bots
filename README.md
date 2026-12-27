@@ -9,12 +9,14 @@ It does not hold runtime state. Alert cursors, issue fingerprints, private findi
 handoffs, listener sessions, tokens, and logs stay on the computer that runs the bot.
 Do not push them here.
 
-Every repository checkout on a computer that runs a bot is read-only for agents. Change
-prompts, scripts, or docs only on the operator's working computer in a sibling worktree
-and PR. Never edit or leave any bot-running checkout dirty; stop and report a dirty
-checkout instead. A Hermes or Matrix bot asked for a change replies with a ready-to-paste
-prompt for the operator's coding-agent session; it does not edit files, run git, sync,
-or publish.
+Every repository checkout on a computer that runs a bot is read-only for agents.
+Change prompts, scripts, or docs only on the operator's working computer in a sibling
+worktree and PR. Never edit or leave any bot-running checkout dirty; stop and report
+a dirty checkout instead. A Hermes or Matrix chat bot asked for a change replies with
+a ready-to-paste prompt for the operator's coding-agent session; it does not edit
+files, run git, sync, or publish. Passive PR-authoring maintenance bots are a separate
+class: they use isolated scratch clones outside every checkout and publish only through
+the deterministic scripts documented in [docs/pr-bot-harness.md](docs/pr-bot-harness.md).
 
 Product facts stay in the product repository:
 [podverse/podverse](https://github.com/podverse/podverse) or
@@ -56,6 +58,21 @@ The operator brings the computer. These choices are fixed:
 | Job | What it does |
 | --- | --- |
 | [Triage](docs/triage.md) | Reads the MetaBoost alert topic, checks that namespace read-only, and opens a GitHub issue as the MetaBoost alpha triage GitHub App. The issue says the cluster was not read only when that check does not succeed. [App notes](docs/metaboost.md). |
+
+## Passive PR bots
+
+The shared harness in [docs/pr-bot-harness.md](docs/pr-bot-harness.md) runs
+passive PR-authoring maintenance bots for both apps. Each role gets its own
+profile and Element room in each space: `Code Cleaner`, `Security Scanner`,
+`Guidance Auditor`, `Docs Sync`, `CI Optimizer`, `Dep Hygiene`, and `Test Gaps`.
+MetaBoost repositories route to the **MetaBoost bots** space; Podverse and all
+other org-wide repositories route to the **Podverse bots** space.
+
+These bots open ready-for-review PRs only when the deterministic verification gate
+passes, open deduped issues when an operator decision is unclear, and keep
+sensitive security findings private in `private-findings.md`. They cap at three
+open PRs per role per repository, use one GitHub App per space with short-lived
+installation tokens, and never merge.
 
 Each app space has a General room, created with the space. Security notices for that app, and setup problems broader than one job, go there. An error while a job is doing that job stays in that job's room. [Notices](docs/notices.md).
 
