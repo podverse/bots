@@ -96,5 +96,27 @@ class TriageDigestRetryTest(unittest.TestCase):
         self.assertFalse(digest.FAILURES.exists())
 
 
+class TriageHandoffProfileTest(unittest.TestCase):
+    def test_handoff_uses_the_active_app_profile_job_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            with mock.patch("pathlib.Path.home", return_value=home):
+                digest.record_handoff("CronJobFailed", "metaboost-alpha", "2026-01-01")
+                digest.record_handoff("PodCrash", "podverse-alpha", "2026-01-01")
+                digest.record_handoff("OtherNamespace", "other-alpha", "2026-01-01")
+                digest.record_handoff("CronJobFailed", "metaboost-alpha", "2026-01-01")
+            metaboost = home / ".hermes" / "jobs" / "metaboost-triage" / "handoffs.md"
+            podverse = home / ".hermes" / "jobs" / "podverse-triage" / "handoffs.md"
+            self.assertTrue(metaboost.is_file())
+            self.assertTrue(podverse.is_file())
+            meta_text = metaboost.read_text()
+            pod_text = podverse.read_text()
+            self.assertIn("- CronJobFailed | metaboost-alpha | 2026-01-01", meta_text)
+            self.assertNotIn("CronJobFailed", pod_text)
+            self.assertIn("- PodCrash | podverse-alpha | 2026-01-01", pod_text)
+            self.assertIn("- OtherNamespace | other-alpha | 2026-01-01", pod_text)
+            self.assertEqual(meta_text.count("CronJobFailed"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

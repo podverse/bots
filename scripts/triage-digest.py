@@ -297,10 +297,13 @@ def cluster_summary(profile):
     return found
 
 
-def record_handoff(name, namespace, when):
+def record_handoff(name, namespace, when, profile=None):
     if not name or "://" in name or "://" in namespace:
         return
-    path = Path.home() / ".hermes" / "jobs" / "podverse-triage" / "handoffs.md"
+    chosen = profile or PROFILES.get(namespace) or triage_profile()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", chosen or ""):
+        return
+    path = Path.home() / ".hermes" / "jobs" / chosen / "handoffs.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     existing = path.read_text() if path.exists() else ""
     marker = f"- {name} | {namespace} |"
