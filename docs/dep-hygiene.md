@@ -15,9 +15,10 @@ cross-tier dependency violations, workspace duplication, and root script drift.
 | PR cap | Max 3 open PRs per role per repo | Same |
 | PR posture | Ready-for-review PR only; never draft | Same |
 
-MetaBoost repositories route to the MetaBoost bots space; Podverse and all other
-org-wide nextgen repositories route to the Podverse bots space. Each profile has
-its own job directory, state, and publish credentials.
+MetaBoost repositories (`podverse/metaboost`, `podverse/metaboost-registry`)
+route to the MetaBoost bots space; Podverse repositories route to the Podverse
+bots space. Each profile has its own job directory and state, and both spaces
+share the single Podverse PR-bot App credentials.
 
 ## Scope boundaries vs Renovate
 
@@ -183,7 +184,7 @@ Rejected:
 
 ## Operator-only provisioning
 
-Not performed by this implementation: creating GitHub Apps, storing OpenBao
+Not performed by this implementation: creating the Podverse PR-bot GitHub App, storing OpenBao
 keys, creating Element rooms/profiles, creating real site/state/private-findings
 files, or running a dry-run/live bot pass. The operator configures the
 `podverse-dep-hygiene` and `metaboost-dep-hygiene` profiles, fills the site check

@@ -1,7 +1,7 @@
 # Security Scanner
 
-`security-scanner` is a passive PR-authoring maintenance bot. It scans the 12
-Podverse and MetaBoost nextgen repositories for significant security
+`security-scanner` is a passive PR-authoring maintenance bot. It scans the 9
+Podverse organization nextgen repositories for significant security
 vulnerabilities, privacy regressions, and high-risk operational bugs. Analysis
 is read-only and passive: no active penetration testing, no exploit execution,
 and no repository mutation outside discarded scratch worktrees.
@@ -17,14 +17,14 @@ and no repository mutation outside discarded scratch worktrees.
 | PR posture | Ready-for-review PR only for safe hardening; private escalation for vulnerabilities | Same |
 
 MetaBoost repositories (`podverse/metaboost`,
-`podverse/metaboost-registry`, `v4v-io/metaboost-registry`, `v4v-io/metaboost.cc`)
-route to the MetaBoost bots space. Podverse and all other org-wide nextgen
+`podverse/metaboost-registry`) route to the MetaBoost bots space. Podverse
 repositories route to the Podverse bots space. Each profile has its own job
-directory, state, and publish credentials.
+directory and state, and both spaces share the single Podverse PR-bot App
+credentials.
 
 ## Audit checklist
 
-All four categories are in scope across the 12 nextgen repositories:
+All four categories are in scope across the 9 nextgen repositories:
 
 - **Auth, authz, and entitlement boundaries:** missing auth middleware, broken
   ownership checks, IDOR risks, overly permissive CORS or cookie flags,

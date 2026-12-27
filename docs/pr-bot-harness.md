@@ -36,11 +36,10 @@ The production profile prefix and room assignment are derived from the site
 entry's `space` field:
 
 - **MetaBoost bots** space (`metaboost-*` profiles): `podverse/metaboost`,
-  `podverse/metaboost-registry`, `v4v-io/metaboost-registry`, `v4v-io/metaboost.cc`.
+  `podverse/metaboost-registry`.
 - **Podverse bots** space (`podverse-*` profiles): `podverse/podverse`,
   `podverse/org-shared`, `podverse/bots`, `podverse/partytime`,
-  `podverse/renovate-config`, `podverse/k.podcastdj.com`, `podverse/pv-nixos-flake`,
-  `v4v-io/v4v.io`.
+  `podverse/renovate-config`, `podverse/k.podcastdj.com`, `podverse/pv-nixos-flake`.
 
 An error or result while a job runs stays in that role's room. Security notices
 for an app and setup problems broader than one job go to that app's **General**
@@ -146,30 +145,31 @@ summary. The model never receives credentials and never runs `git push` or `gh`.
 
 ## GitHub App publish layer
 
-There is one GitHub App per space:
+There is one private GitHub App for the Podverse organization:
 
-- **Podverse PR-bot App**, installed on the Podverse space repositories.
-- **MetaBoost PR-bot App**, installed on the MetaBoost space repositories.
+- **Podverse PR-bot App**, owned by `podverse`, set to **Only on this account**,
+  and installed only on the `podverse` organization repository inventory.
 
-Each App has minimum permissions: **Contents: read/write**, **Pull requests:
-read/write**, **Issues: read/write**, and **Metadata: read**. Protected branches
-(`main`, `develop`, `staging`, default branches) remain enforced by GitHub
-Rulesets; bots only push branches named `bot/<role>/<slug>` (lowercase kebab
-slug), never force-push, and never merge.
+Both the Podverse bots and MetaBoost bots Element spaces use this one App and
+credential set. The App has minimum permissions: **Contents: read/write**,
+**Pull requests: read/write**, **Issues: read/write**, and **Metadata: read**.
+Protected branches (`main`, `develop`, `staging`, default branches) remain
+enforced by GitHub Rulesets; bots only push branches named
+`bot/<role>/<slug>` (lowercase kebab slug), never force-push, and never merge.
 
 Credentials stay on the operator's computer and in OpenBao under
 `secret/bots/air`:
 
-- `podverse-pr-bot_env` and `podverse-pr-bot_github_app_pem`
-- `metaboost-pr-bot_env` and `metaboost-pr-bot_github_app_pem`
+- `podverse-pr-bot_env`
+- `podverse-pr-bot_github_app_pem`
 
 The env value holds only configuration such as `PR_BOT_APP_ID` and
 `PR_BOT_INSTALLATION_ID`; the private key is stored separately in the
 `*_github_app_pem` key. Scripts resolve credentials from the profile environment
-first (generic `PR_BOT_*` or space-specific `PODVERSE_PR_BOT_*` /
-`METABOOST_PR_BOT_*`), then fall back to `bao kv get` on the OpenBao path. They
-mint a short-lived GitHub App JWT and a `ghs_` installation token, refuse
-personal tokens, keep the token out of argv, and never print or commit it.
+first (generic `PR_BOT_*` or `PODVERSE_PR_BOT_*`), then fall back to
+`bao kv get` on the OpenBao path. They mint a short-lived GitHub App JWT and a
+`ghs_` installation token, refuse personal tokens, keep the token out of argv,
+and never print or commit it.
 
 Publishing behavior:
 
@@ -193,14 +193,16 @@ Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
 
 ## Operator setup checklist
 
-1. Create the two GitHub Apps (one per space) with the permissions above and
-   install each on its repository inventory only.
-2. Store each App's env/key in OpenBao `secret/bots/air` under the four keys
-   above; verify `bao status` and that profiles load credential names without
-   printing values. Local mode-600 key files are transition fallback only until
-   OpenBao is live and verified.
+1. Create the single private **Podverse PR-bot** GitHub App under the `podverse`
+   organization with the permissions above, set **Only on this account**, and
+   install it on the nine `podverse/*` inventory repositories only.
+2. Store its env/key in OpenBao `secret/bots/air` under the two keys above;
+   verify `bao status` and that profiles load credential names without printing
+   values. Local mode-600 key files are transition fallback only until OpenBao is
+   live and verified.
 3. Create the Element spaces and rooms from the mapping table, with each room
-   assigned to its own Hermes profile and job directory.
+   assigned to its own Hermes profile and job directory. Both spaces share the
+   one Podverse PR-bot App credential.
 4. Copy the site example outside the repository, fill in real check commands,
    and place state/private findings beside the job directory on the operator
    computer.
@@ -208,9 +210,10 @@ Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
    `podverse/podverse` and `podverse/metaboost`, then run a first live pass and
    verify redaction, cap, and clean scratch cleanup.
 6. For a newly added nextgen repository, add it to
-   `org-shared/docs/BRANCH-PROTECTION.md`, install the applicable PR-bot App, and
-   add the matching site inventory entry with the correct space routing. Do not
-   enroll archived or legacy v4 repositories.
+   `org-shared/docs/BRANCH-PROTECTION.md`, install the Podverse PR-bot App on the
+   new `podverse` repository, and add the matching site inventory entry with the
+   correct space routing. Do not enroll repositories outside the `podverse`
+   organization or archived/legacy v4 repositories.
 
 ## Tests
 

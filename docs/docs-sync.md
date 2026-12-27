@@ -14,8 +14,10 @@ with zero runtime behavior changes.
 | PR cap | Max 3 open PRs per role per repo | Same |
 | PR posture | Ready-for-review PR only; never draft | Same |
 
-MetaBoost repositories route to the MetaBoost bots space; Podverse and all other
-org-wide nextgen repositories route to the Podverse bots space.
+MetaBoost repositories (`podverse/metaboost`, `podverse/metaboost-registry`)
+route to the MetaBoost bots space; Podverse repositories route to the Podverse
+bots space. Each profile has its own job directory and state, and both spaces
+share the single Podverse PR-bot App credentials.
 
 ## Contract checklist
 

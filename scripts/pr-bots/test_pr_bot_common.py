@@ -19,11 +19,14 @@ class SiteAndStateTest(unittest.TestCase):
     def test_example_site_loads_and_routes_spaces(self):
         root = Path(__file__).resolve().parents[2]
         site = common.load_site(root / "docs" / "pr-bot-site.example.json")
-        self.assertEqual(len(site["repositories"]), 12)
+        self.assertEqual(len(site["repositories"]), 9)
         self.assertEqual(common.profile_for("metaboost", "code-cleaner"), "metaboost-code-cleaner")
         self.assertEqual(common.room_for("podverse", "security-scanner"), "Security Scanner")
-        self.assertEqual(common.space_for_repo("v4v-io/metaboost.cc"), "metaboost")
+        self.assertEqual(common.space_for_repo("podverse/metaboost"), "metaboost")
         self.assertEqual(common.space_for_repo("podverse/bots"), "podverse")
+        for removed in ("v4v-io/v4v.io", "v4v-io/metaboost-registry", "v4v-io/metaboost.cc"):
+            with self.assertRaises(common.BotRefusal):
+                common.space_for_repo(removed)
 
     def test_site_rejects_misrouted_repo_and_missing_checks(self):
         root = Path(__file__).resolve().parents[2]
@@ -243,6 +246,8 @@ class GitHubPublishHelpersTest(unittest.TestCase):
         }
         creds = common.load_app_credentials("podverse", env=env)
         self.assertEqual((creds.app_id, creds.installation_id), ("123", "456"))
+        creds = common.load_app_credentials("metaboost", env=env)
+        self.assertEqual((creds.app_id, creds.installation_id), ("123", "456"))
 
         seen = []
 
@@ -259,8 +264,8 @@ class GitHubPublishHelpersTest(unittest.TestCase):
         self.assertEqual(
             seen,
             [
-                ("secret/bots/air", "metaboost-pr-bot_env"),
-                ("secret/bots/air", "metaboost-pr-bot_github_app_pem"),
+                ("secret/bots/air", "podverse-pr-bot_env"),
+                ("secret/bots/air", "podverse-pr-bot_github_app_pem"),
             ],
         )
         with self.assertRaises(common.BotRefusal):
