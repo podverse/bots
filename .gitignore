@@ -1,5 +1,6 @@
 state.json
 site.json
+.direnv/
 decision.json
 decisions.json
 test-triage-site.json
