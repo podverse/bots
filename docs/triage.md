@@ -74,7 +74,9 @@ General rooms use public unauthenticated reads. No token is returned or logged.
 Alpha - Triage rooms can ask for a current cluster summary with the
 `domain_lookup` tool, action `cluster_summary`, optionally naming one workload.
 The namespace, profile, and credentials come from the room's triage profile.
-General rooms refuse this action.
+General rooms refuse this action. The digest finds `triage-cluster-check.sh` and
+`file-decision.sh` beside `triage-digest.py` in the profile scripts directory, or
+uses `TRIAGE_CLUSTER_CHECK_SCRIPT` and `TRIAGE_FILE_DECISION_SCRIPT` when set.
 
 The summary is a fixed safe JSON schema: workload readiness, pod phases and
 restart totals, termination and waiting reason codes, warning event counts and

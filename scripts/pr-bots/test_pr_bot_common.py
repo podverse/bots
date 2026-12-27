@@ -277,8 +277,8 @@ class GitHubPublishHelpersTest(unittest.TestCase):
         self.assertEqual(
             seen,
             [
-                ("secret/bots/air", "podverse-pr-bot_env"),
-                ("secret/bots/air", "podverse-pr-bot_github_app_pem"),
+                ("secret/bots/runner", "podverse-pr-bot_env"),
+                ("secret/bots/runner", "podverse-pr-bot_github_app_pem"),
             ],
         )
         with self.assertRaises(common.BotRefusal):
