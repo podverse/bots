@@ -287,7 +287,10 @@ class GitHubPublishHelpersTest(unittest.TestCase):
     def test_git_auth_env_keeps_token_out_of_argv(self):
         env = common.git_auth_env(self.TOKEN, base_env={})
         self.assertEqual(env["GIT_CONFIG_KEY_0"], "http.extraHeader")
-        self.assertIn(self.TOKEN, env["GIT_CONFIG_VALUE_0"])
+        expected = base64.b64encode(
+            ("x-access-token:" + self.TOKEN).encode("ascii")
+        ).decode("ascii")
+        self.assertEqual(env["GIT_CONFIG_VALUE_0"], "Authorization: Basic " + expected)
 
 
 if __name__ == "__main__":

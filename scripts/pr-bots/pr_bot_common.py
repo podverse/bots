@@ -861,7 +861,10 @@ def git_auth_env(token, base_env=None):
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_COUNT"] = "1"
     env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
-    env["GIT_CONFIG_VALUE_0"] = "Authorization: Bearer " + token
+    credentials = base64.b64encode(
+        ("x-access-token:" + token).encode("ascii")
+    ).decode("ascii")
+    env["GIT_CONFIG_VALUE_0"] = "Authorization: Basic " + credentials
     return env
 
 
