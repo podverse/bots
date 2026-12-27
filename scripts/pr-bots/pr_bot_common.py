@@ -708,9 +708,8 @@ def _openssl_sign_rs256(private_key_pem, signing_input):
         os.chmod(path, 0o600)
         done = subprocess.run(
             ["openssl", "dgst", "-sha256", "-sign", str(path)],
-            input=signing_input.decode("ascii"),
+            input=signing_input,
             capture_output=True,
-            text=True,
             timeout=30,
             check=False,
         )
@@ -723,7 +722,7 @@ def _openssl_sign_rs256(private_key_pem, signing_input):
             pass
     if done.returncode != 0:
         raise BotRefusal("could not sign GitHub App assertion")
-    return done.stdout.encode("utf-8")
+    return done.stdout
 
 
 def _parse_env_text(text):
