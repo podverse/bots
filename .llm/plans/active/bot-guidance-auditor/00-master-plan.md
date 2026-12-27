@@ -32,6 +32,9 @@ Passively audit AI/LLM guidance files across Podverse organization nextgen repos
 - Never weaken security, secret-handling, branch-protection, or commit-identity rules when trimming prose.
 - Never edit consumer symlinks directly in a way that diverges from `org-shared/llm/`; fix shared guidance in `podverse/org-shared` first.
 - Never touch `.llm/plans/` files belonging to active worktrees/draft PRs.
+- Edit guidance files only; never edit application source, CI workflows, lockfiles, or runtime state.
+- Never shorten or remove security, secret, branch-protection, or commit-identity rules. Route any security-adjacent semantic change to an Issue or private escalation.
+- Shared `org-shared/llm/` changes go upstream to `podverse/org-shared` first.
 
 ## Deliverables (Implementation Phase)
 
@@ -39,3 +42,18 @@ Passively audit AI/LLM guidance files across Podverse organization nextgen repos
 2. `scripts/pr-bots/roles/guidance_auditor.py` — scans guidance trees, cross-checks referenced file paths and package/Makefile scripts, and enforces safety-rule preservation checks.
 3. Unit tests covering stale-path detection, contradiction routing to Issue, and protection of security invariants.
 4. Dependencies: requires `pr-bot-harness` and `podverse/org-shared` PR #165.
+
+## Approved Operator Decisions
+
+- **Plan scope:** Approved as written. Audit all listed Podverse/org-wide and MetaBoost guidance surfaces; open ready-for-review PRs for unambiguous trims, stale reference/path fixes, frontmatter fixes, and sync/duplicate removal; open GitHub Issues for contradictions or major skill-boundary restructuring.
+- **Guardrails:** Approved as written plus the guidance-only edit boundary and security-adjacent change routing in **Strict Guardrails**.
+- **Element room/profile mapping:** Approved as written. Per-space jobs `podverse-guidance-auditor` (Podverse bots space room **Guidance Auditor**) and `metaboost-guidance-auditor` (MetaBoost bots space room **Guidance Auditor**); same model, max 3 open PRs per repo, and ready-for-review PR posture in both spaces; no separate Org bots space.
+- **`pr-bot-harness` prerequisite:** Recorded initially as a blocker; satisfied when the shared harness landed in `podverse/bots` PR #21 and the plan-only PR #12 was closed.
+
+## Handoff
+
+- **Done:** Recorded the guidance-auditor plan on PR #15; resolved plan scope, guardrails, and Element room/profile mapping decisions. Shared governance and harness landed in `podverse/org-shared` #165, `podverse/podverse` #1179, `podverse/metaboost` #233, `podverse/bots` #21 and #20. Implemented and merged the guidance-auditor role in https://github.com/podverse/bots/pull/27 (`f5c9672`) with `docs/guidance-auditor.md`, `scripts/pr-bots/roles/guidance_auditor.py`, and `scripts/pr-bots/test_guidance_auditor.py`; role tests and `scripts/check-public.sh` passed.
+- **Next agent work:** None for guidance-auditor implementation. This plan-only draft PR #15 stays draft and unmerged; close it with a comment linking implementation PR #27.
+- **Operator decisions:** Resolved; none open.
+- **Operator actions:** Provision the Podverse and MetaBoost GitHub Apps and installations, store their keys in OpenBao under `secret/bots/air`, create the Element rooms and Hermes profiles/job directories for `podverse-guidance-auditor` and `metaboost-guidance-auditor`, place the real site inventory and state/private-findings files outside the repository, run the real dry-runs, and run a first live pass verifying redaction, PR cap, and scratch cleanup.
+- **Open questions and blockers:** None.
