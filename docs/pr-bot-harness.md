@@ -199,10 +199,14 @@ Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
 2. Store its env/key in OpenBao `secret/bots/air` under the two keys above;
    verify `bao status` and that profiles load credential names without printing
    values. Local mode-600 key files are transition fallback only until OpenBao is
-   live and verified.
+   live and verified; remove `PR_BOT_APP_KEY_FILE` from the profile environment
+   once OpenBao loading is verified.
 3. Create the Element spaces and rooms from the mapping table, with each room
    assigned to its own Hermes profile and job directory. Both spaces share the
-   one Podverse PR-bot App credential.
+   one Podverse PR-bot App credential. Disable CLI toolsets on every PR-bot
+   profile so the decision model cannot call tools:
+   `hermes -p <profile> config set platform_toolsets.cli '[]'`. Verify with
+   `hermes -p <profile> tools list` that every CLI tool is disabled.
 4. Copy the site example outside the repository, fill in real check commands,
    and place state/private findings beside the job directory on the operator
    computer.
