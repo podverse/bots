@@ -114,6 +114,7 @@ def publish_pull_request(
 
     paths = changed_paths(repo_dir)
     common.validate_changed_paths(paths, role)
+    common.assert_branch_protection(repo, base_branch, token, api_url=api_url)
     common.ensure_pr_cap(repo, role, token, cap=common.OPEN_PR_CAP, api_url=api_url)
     if common.remote_branch_exists(repo_dir, repo, branch, token):
         raise common.BotRefusal("bot branch already exists")
