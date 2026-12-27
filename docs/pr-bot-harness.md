@@ -157,19 +157,22 @@ Protected branches (`main`, `develop`, `staging`, default branches) remain
 enforced by GitHub Rulesets; bots only push branches named
 `bot/<role>/<slug>` (lowercase kebab slug), never force-push, and never merge.
 
-Credentials stay on the operator's computer and in OpenBao under
-`secret/bots/air`:
+Credentials stay on the operator's computer and in OpenBao under the
+operator-configured path (for example `secret/bots/<runner>`):
 
 - `podverse-pr-bot_env`
 - `podverse-pr-bot_github_app_pem`
 
 The env value holds only configuration such as `PR_BOT_APP_ID` and
 `PR_BOT_INSTALLATION_ID`; the private key is stored separately in the
-`*_github_app_pem` key. Scripts resolve credentials from the profile environment
-first (generic `PR_BOT_*` or `PODVERSE_PR_BOT_*`), then fall back to
-`bao kv get` on the OpenBao path. They mint a short-lived GitHub App JWT and a
-`ghs_` installation token, refuse personal tokens, keep the token out of argv,
-and never print or commit it.
+`*_github_app_pem` key. Set `PR_BOT_OPENBAO_PATH` to the operator's path when it
+differs from the default `secret/bots/runner`. Scripts resolve credentials from
+the profile environment first (generic `PR_BOT_*` or `PODVERSE_PR_BOT_*`), then
+fall back to `bao kv get` on the OpenBao path. They mint a short-lived GitHub App
+JWT and a `ghs_` installation token, refuse personal tokens, keep the token out
+of argv, and never print or commit it. OpenBao credential loading is required
+for completion; local mode-600 key files and `PR_BOT_APP_KEY_FILE` are
+transition fallback only until it is verified.
 
 Publishing behavior:
 
@@ -196,15 +199,20 @@ Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
 1. Create the single private **Podverse PR-bot** GitHub App under the `podverse`
    organization with the permissions above, set **Only on this account**, and
    install it on the nine `podverse/*` inventory repositories only.
-2. Store its env/key in OpenBao `secret/bots/air` under the two keys above;
-   verify `bao status` and that profiles load credential names without printing
-   values. Local mode-600 key files are transition fallback only until OpenBao is
-   live and verified; remove `PR_BOT_APP_KEY_FILE` from the profile environment
-   once OpenBao loading is verified.
+2. Credential loading from OpenBao is required. Store its env/key in OpenBao
+   under the operator-configured path (default `secret/bots/runner`) under the
+   two keys above; verify `bao status` and that profiles load credential names
+   without printing values. Use local mode-600 key files and
+   `PR_BOT_APP_KEY_FILE` only as a transition fallback until OpenBao is live and
+   verified; remove `PR_BOT_APP_KEY_FILE` from the profile environment once
+   OpenBao credential loading is verified.
 3. Create the Element spaces and rooms from the mapping table, with each room
    assigned to its own Hermes profile and job directory. Both spaces share the
-   one Podverse PR-bot App credential. Disable CLI toolsets on every PR-bot
-   profile so the decision model cannot call tools:
+   one Podverse PR-bot App credential. Use [Bot room setup](bot-rooms.md) and the
+   per-space `scripts/sync-podverse-rooms.py` / `sync-metaboost-rooms.py` scripts
+   to reconcile the Podverse and MetaBoost rooms, descriptions, avatars, spaces,
+   and profile routes. Personal rooms are separate. Disable CLI toolsets on
+   every PR-bot profile so the decision model cannot call tools:
    `hermes -p <profile> config set platform_toolsets.cli '[]'`. Verify with
    `hermes -p <profile> tools list` that every CLI tool is disabled.
 4. Copy the site example outside the repository, fill in real check commands,

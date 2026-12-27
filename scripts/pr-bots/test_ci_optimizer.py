@@ -36,7 +36,7 @@ class ProtectedWorkflowTest(unittest.TestCase):
 
         protected_contents = (
             "permissions:\n  id-token: write\n  contents: read\n",
-            "steps:\n  - run: bao kv get secret/bots/air\n",
+            "steps:\n  - run: bao kv get secret/bots/runner\n",
             "steps:\n  - uses: tailscale/github-action@0123456789abcdef0123456789abcdef01234567\n",
             "steps:\n  - uses: google-github-actions/auth@0123456789abcdef0123456789abcdef01234567\n",
             "jobs:\n  ship:\n    environment: production\n",
@@ -88,7 +88,7 @@ class ProtectedWorkflowTest(unittest.TestCase):
             )
         for patch in (
             "+      id-token: write\n",
-            "+      run: bao kv get secret/bots/air\n",
+            "+      run: bao kv get secret/bots/runner\n",
             "+      uses: google-github-actions/auth@" + PINNED + "\n",
             "+    environment: staging\n",
         ):

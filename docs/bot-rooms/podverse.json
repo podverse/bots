@@ -1,0 +1,88 @@
+{
+  "spaces": {
+    "podverse": {
+      "title": "Podverse bots",
+      "route": "podverse-general",
+      "avatar": "podverse-bots.jpg"
+    }
+  },
+  "rooms": [
+    {
+      "space": "podverse",
+      "profile": "podverse-general",
+      "title": "General",
+      "topic": "Podverse bots setup, security notices, and broad problems. This room does not run a job.",
+      "avatar": "podverse-general.jpg"
+    },
+    {
+      "space": "podverse",
+      "profile": "podverse-triage",
+      "title": "Alpha - Triage",
+      "topic": "Podverse alpha alert triage. Firing alerts land here; errors while handling an alert stay here. Alpha only.",
+      "avatar": "podverse-triage.jpg"
+    },
+    {
+      "space": "podverse",
+      "profile": "podverse-ci-triage",
+      "title": "CI - Triage",
+      "topic": "Podverse failed nightly and smoke test triage. Deduped test-triage issues are opened or updated here.",
+      "avatar": "podverse-ci-triage.jpg"
+    },
+    {
+      "space": "podverse",
+      "profile": "podverse-user-testing",
+      "title": "Alpha - User testing",
+      "topic": "Daily Podverse alpha simulated-listener summary.",
+      "avatar": "podverse-user-testing.jpg"
+    },
+    {
+      "space": "podverse",
+      "profile": "podverse-code-cleaner",
+      "title": "Code Cleaner",
+      "topic": "Passive PR-authoring code-cleaner bot. Cleanup, readability, and DRY PRs or issues for Podverse repositories.",
+      "avatar": "podverse-code-cleaner.jpg"
+    },
+    {
+      "space": "podverse",
+      "profile": "podverse-security-scanner",
+      "title": "Security Scanner",
+      "topic": "Passive PR-authoring security-scanner bot. Safe hardening PRs, security issues, and private escalations for Podverse repositories.",
+      "avatar": "podverse-security-scanner.jpg"
+    },
+    {
+      "space": "podverse",
+      "profile": "podverse-guidance-auditor",
+      "title": "Guidance Auditor",
+      "topic": "Passive PR-authoring guidance-auditor bot. Guidance trims, stale-reference fixes, and contradiction issues for Podverse repositories.",
+      "avatar": "podverse-guidance-auditor.jpg"
+    },
+    {
+      "space": "podverse",
+      "profile": "podverse-docs-sync",
+      "title": "Docs Sync",
+      "topic": "Passive PR-authoring docs-sync bot. Documentation and contract parity PRs or issues for Podverse repositories.",
+      "avatar": "podverse-docs-sync.jpg"
+    },
+    {
+      "space": "podverse",
+      "profile": "podverse-ci-optimizer",
+      "title": "CI Optimizer",
+      "topic": "Passive PR-authoring ci-optimizer bot. CI and test efficiency PRs or issues for Podverse repositories.",
+      "avatar": "podverse-ci-optimizer.jpg"
+    },
+    {
+      "space": "podverse",
+      "profile": "podverse-dep-hygiene",
+      "title": "Dep Hygiene",
+      "topic": "Passive PR-authoring dep-hygiene bot. Dependency hygiene and org-shared sync PRs or issues for Podverse repositories.",
+      "avatar": "podverse-dep-hygiene.jpg"
+    },
+    {
+      "space": "podverse",
+      "profile": "podverse-test-gaps",
+      "title": "Test Gaps",
+      "topic": "Passive PR-authoring test-gaps bot. Test-only coverage PRs or issues for Podverse repositories.",
+      "avatar": "podverse-test-gaps.jpg"
+    }
+  ]
+}

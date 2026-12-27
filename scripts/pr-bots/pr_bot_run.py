@@ -190,6 +190,7 @@ def extract_context(
 
 def build_decision_prompt(role, repo, context, role_prompt):
     schema = (
+        'No tools are available. Do not call tools or emit tool-call markup. '
         'Return ONLY one JSON object, no prose or code fence. Allowed shapes:\n'
         '{"action":"pr","slug":"short-kebab","title":"...","body":"...",'
         '"patch":"unified git diff"}\n'
