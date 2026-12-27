@@ -1,8 +1,9 @@
 # Bot room setup
 
-[docs/bot-rooms.json](bot-rooms.json) is the source of truth for the Element rooms
-in the **Podverse bots** and **MetaBoost bots** spaces. It lists each room's
-space, profile/route, title, description (room topic), and avatar filename.
+[docs/bot-rooms.json](bot-rooms.json) is the source of truth for the Element
+spaces and rooms in the Podverse and MetaBoost bot spaces. It lists each space's
+title, avatar, and route room, and each room's space, profile/route, title,
+description (room topic), and avatar filename.
 
 Run the reconciler on the operator's computer:
 
@@ -21,10 +22,11 @@ Behavior:
 
 - Missing rooms are created in the matching space, invited to the Hermes bot,
   joined to the space, given their avatar, and added to `profile_routes`.
-- Existing rooms are matched by profile route or room title. Only fields that
-  differ from the manifest are updated: title, topic/description, avatar, space
-  membership, Hermes membership, or the profile route.
-- Matching rooms with matching fields are left untouched, including their avatar.
+- Existing spaces and rooms are matched by profile route or title. Only fields
+  that differ from the manifest are updated: space/room title, topic/description,
+  avatar, space membership, Hermes membership, or the profile route.
+- Matching spaces and rooms with matching fields are left untouched, including
+  their avatar.
 - Rooms are never deleted. The script does not call any Matrix delete or leave
   endpoint.
 - Personal-bot rooms are outside this repository and have a separate setup.

@@ -2,11 +2,13 @@
   "spaces": {
     "podverse": {
       "title": "Podverse bots",
-      "route": "podverse-general"
+      "route": "podverse-general",
+      "avatar": "podverse-bots.jpg"
     },
     "metaboost": {
       "title": "MetaBoost bots",
-      "route": "metaboost-general"
+      "route": "metaboost-general",
+      "avatar": "metaboost-bots.jpg"
     }
   },
   "rooms": [

@@ -136,7 +136,10 @@ def load_manifest(path):
         raise RuntimeError("manifest must have spaces and rooms")
     seen = set()
     for key, spec in spaces.items():
-        if not isinstance(spec, dict) or not spec.get("title") or not spec.get("route"):
+        if not isinstance(spec, dict) or not all(
+            isinstance(spec.get(field), str) and spec.get(field)
+            for field in ("title", "route", "avatar")
+        ):
             raise RuntimeError("invalid space in manifest: " + str(key))
     for room in rooms:
         if not isinstance(room, dict):
@@ -310,6 +313,35 @@ def ensure_bot_member(matrix, personal_token, bot_token, room_id, bot_mxid, dry_
     )
 
 
+def reconcile_space(matrix, token, space_id, spec, assets_dir, dry_run):
+    changes = []
+    events = room_state(matrix, token, space_id)
+    if room_name(events) != spec["title"]:
+        changes.append("title")
+        if not dry_run:
+            matrix.request(
+                "PUT",
+                "/_matrix/client/v3/rooms/" + q(space_id) + "/state/m.room.name/",
+                token,
+                body={"name": spec["title"]},
+            )
+    avatar_path = assets_dir / spec["avatar"]
+    desired = avatar_path.read_bytes()
+    current_uri = room_avatar(events)
+    if not avatar_matches(matrix, token, current_uri, desired):
+        changes.append("avatar")
+        if not dry_run:
+            content_type = "image/jpeg" if avatar_path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+            uri = upload_avatar(matrix, token, avatar_path, content_type)
+            matrix.request(
+                "PUT",
+                "/_matrix/client/v3/rooms/" + q(space_id) + "/state/m.room.avatar/",
+                token,
+                body={"url": uri},
+            )
+    return changes
+
+
 def create_room(matrix, token, room, bot_mxid):
     payload = {
         "name": room["title"],
@@ -432,6 +464,10 @@ def main():
     assets_dir = Path(args.assets_dir).expanduser()
     if not assets_dir.is_dir():
         raise RuntimeError("assets directory not found")
+    for spec in manifest["spaces"].values():
+        avatar = assets_dir / spec["avatar"]
+        if not avatar.is_file():
+            raise RuntimeError("missing space avatar: " + str(avatar))
     for room in manifest["rooms"]:
         avatar = assets_dir / room["avatar"]
         if not avatar.is_file():
@@ -469,13 +505,20 @@ def main():
         route = by_name[spec["route"]]
         space_id = parent_space(matrix, token, route["chat_id"])
         state = room_state(matrix, token, space_id)
-        if room_name(state) != spec["title"]:
-            raise RuntimeError(
-                f"route {spec['route']} is in space {room_name(state)!r}, expected {spec['title']!r}"
+        create = find_event(state, "m.room.create")
+        if (create or {}).get("content", {}).get("type") != "m.space":
+            raise RuntimeError(f"route {spec['route']} is not in a space")
+        changes = reconcile_space(matrix, token, space_id, spec, assets_dir, args.dry_run)
+        if changes:
+            print(
+                f"space {spec['title']}: "
+                + ("would update" if args.dry_run else "updated")
+                + f": {', '.join(changes)}"
             )
+        else:
+            print(f"space {spec['title']}: unchanged")
         space_ids[key] = space_id
         domains[key] = space_id.split(":", 1)[1] if ":" in space_id else "matrix.org"
-        print(f"space ok: {spec['title']}")
 
     route_map = {}
     created_count = 0
