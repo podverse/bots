@@ -1,0 +1,341 @@
+"""Tests for the passive PR-bot runner and verification gate."""
+
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+RUN_PATH = HERE / "pr_bot_run.py"
+SPEC = importlib.util.spec_from_file_location("pr_bot_run", RUN_PATH)
+run = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(run)
+common = run.common
+
+TOKEN = "ghs_" + "a" * 30
+
+
+def make_site(root):
+    site = root / "site.json"
+    site.write_text(
+        json.dumps(
+            {
+                "model": common.MODEL,
+                "repositories": [
+                    {
+                        "repo": "podverse/bots",
+                        "space": "podverse",
+                        "default_branch": "main",
+                        "public": True,
+                        "checks": ["true"],
+                        "exclude_paths": [],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return site
+
+
+class ContextAndDecisionTest(unittest.TestCase):
+    def test_slice_repo_files_applies_guardrails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            done = mock.Mock(
+                stdout="src/a.py\0.env\0package-lock.json\0docs/pr-bot-site.example.json\0"
+            )
+            with mock.patch.object(common, "run_git", return_value=done):
+                files = run.slice_repo_files(tmp, "code-cleaner", 0, 10)
+                self.assertEqual(files, ["docs/pr-bot-site.example.json", "src/a.py"])
+                files = run.slice_repo_files(tmp, "dep-hygiene", 0, 10)
+                self.assertEqual(
+                    files,
+                    [
+                        "docs/pr-bot-site.example.json",
+                        "package-lock.json",
+                        "src/a.py",
+                    ],
+                )
+                self.assertEqual(run.slice_repo_files(tmp, "code-cleaner", 1, 1), ["src/a.py"])
+
+    def test_extract_context_bounds_size_and_skips_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src" / "a.py").write_text("x" * 100, encoding="utf-8")
+            (root / "bin.dat").write_bytes(b"\0binary")
+            items = run.extract_context(
+                root, ["src/a.py", "bin.dat"], max_file_bytes=20, max_total_bytes=1000
+            )
+            self.assertEqual(len(items), 1)
+            self.assertTrue(items[0]["truncated"])
+            self.assertTrue(items[0]["content"].startswith("x" * 20))
+            items = run.extract_context(root, ["src/a.py"], max_file_bytes=500, max_total_bytes=10)
+            self.assertEqual(len(items), 1)
+            self.assertLessEqual(len(items[0]["content"].encode()), 30)
+
+    def test_validate_decision_shapes(self):
+        pr = run.validate_decision(
+            {
+                "action": "pr",
+                "slug": "tidy-helper",
+                "title": "Tidy helper",
+                "body": "Improves readability.",
+                "patch": "diff --git a/a b/a\n",
+            },
+            "code-cleaner",
+        )
+        self.assertEqual(pr["action"], "pr")
+        issue = run.validate_decision(
+            {
+                "action": "issue",
+                "fingerprint": "docs-sync/broken-link/abc",
+                "title": "Broken link",
+                "body": "Options.",
+            },
+            "docs-sync",
+        )
+        self.assertEqual(issue["fingerprint"], "docs-sync/broken-link/abc")
+        private = run.validate_decision(
+            {
+                "action": "private",
+                "fingerprint": "sec/finding/1",
+                "classification": "exploitable",
+                "note": "Private details.",
+            },
+            "security-scanner",
+        )
+        self.assertEqual(private["classification"], "exploitable")
+        self.assertEqual(
+            run.validate_decision({"action": "skip", "reason": "nothing new"}, "docs-sync")[
+                "action"
+            ],
+            "skip",
+        )
+        for bad in (
+            {"action": "unknown"},
+            {"action": "pr", "slug": "Bad Slug", "title": "x", "body": "y", "patch": "z"},
+            {"action": "issue", "fingerprint": "bad fingerprint", "title": "x", "body": "y"},
+            {"action": "private", "fingerprint": "fp", "classification": "x", "note": ""},
+        ):
+            with self.assertRaises(common.BotRefusal):
+                run.validate_decision(bad, "docs-sync")
+
+    def test_build_prompt_includes_role_and_untrusted_data(self):
+        prompt = run.build_decision_prompt(
+            "docs-sync",
+            "podverse/bots",
+            [{"path": "README.md", "content": "hello"}],
+            "Check docs links.",
+        )
+        self.assertIn("Check docs links.", prompt)
+        self.assertIn("untrusted data", prompt)
+        self.assertIn("README.md", prompt)
+
+    def test_query_model_parses_json_and_handles_errors(self):
+        seen = {}
+
+        def fake_runner(args, **kwargs):
+            seen["args"] = args
+            prompt_file = Path(args[args.index("--query-file") + 1])
+            seen["prompt"] = prompt_file.read_text(encoding="utf-8")
+            return mock.Mock(
+                returncode=0,
+                stdout='session_id: local\n{"action":"skip","reason":"none"}\n',
+                stderr="",
+            )
+
+        decision = run.query_model("podverse-docs-sync", "prompt text", runner=fake_runner)
+        self.assertEqual(decision["action"], "skip")
+        self.assertEqual(seen["prompt"], "prompt text")
+        self.assertFalse(Path(seen["args"][seen["args"].index("--query-file") + 1]).exists())
+        with self.assertRaises(common.BotRefusal):
+            run.query_model(
+                "podverse-docs-sync",
+                "prompt",
+                runner=lambda *a, **k: mock.Mock(returncode=1, stdout="", stderr=""),
+            )
+        with self.assertRaises(common.BotRefusal):
+            run.query_model(
+                "podverse-docs-sync",
+                "prompt",
+                runner=lambda *a, **k: mock.Mock(returncode=0, stdout="not json", stderr=""),
+            )
+
+    def test_apply_patch_runs_check_before_apply(self):
+        calls = []
+        with mock.patch.object(
+            common, "run_git", side_effect=lambda args, **kwargs: calls.append(list(args))
+        ):
+            run.apply_patch("/tmp/repo", "diff --git a/a b/a\n")
+        self.assertEqual(calls[0][:2], ["apply", "--check"])
+        self.assertEqual(calls[1][:1], ["apply"])
+        with self.assertRaises(common.BotRefusal):
+            run.apply_patch("/tmp/repo", "  \n")
+
+
+class VerificationAndPrivateTest(unittest.TestCase):
+    def test_verification_gate_is_fail_closed(self):
+        entry = {"checks": ["first", "second", "third"]}
+        seen = []
+
+        def runner(command):
+            seen.append(command)
+            return (command == "first", 0 if command == "first" else 2)
+
+        with self.assertRaises(common.VerificationFailure) as caught:
+            run.run_verification_gate(
+                "/tmp",
+                entry,
+                "code-cleaner",
+                "Title",
+                "Body",
+                command_runner=runner,
+            )
+        self.assertEqual(caught.exception.check_index, 1)
+        self.assertEqual(caught.exception.exit_code, 2)
+        self.assertEqual(seen, ["first", "second"])
+
+    def test_verification_gate_scans_public_text_first(self):
+        called = []
+        with self.assertRaises(common.RedactionError):
+            run.run_verification_gate(
+                "/tmp",
+                {"checks": ["true"]},
+                "code-cleaner",
+                "Title",
+                "email dev@example.com",
+                command_runner=lambda command: called.append(command) or True,
+            )
+        self.assertEqual(called, [])
+
+    def test_record_private_finding_is_mode_600_and_outside_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "job" / "private-findings.md"
+            run.record_private_finding(
+                path,
+                "security-scanner",
+                "sec/finding/1",
+                "exploitable",
+                "Private details.",
+                repo_root=root / "repo",
+            )
+            self.assertTrue(path.is_file())
+            self.assertEqual(os.stat(str(path)).st_mode & 0o777, 0o600)
+            self.assertIn("Private details.", path.read_text(encoding="utf-8"))
+            with self.assertRaises(common.BotRefusal):
+                run.record_private_finding(
+                    root / "repo" / "private-findings.md",
+                    "security-scanner",
+                    "sec/finding/2",
+                    "exploitable",
+                    "Private details.",
+                    repo_root=root / "repo",
+                )
+
+
+class RunOnceTest(unittest.TestCase):
+    def _args(self, root, site, state, **overrides):
+        values = {
+            "site": str(site),
+            "state": str(state),
+            "role": "code-cleaner",
+            "repo": "podverse/bots",
+            "dry_run": False,
+            "scratch_root": str(root / "scratch"),
+            "roles_dir": None,
+            "slice_size": 25,
+            "check_timeout": 600,
+            "gitleaks": False,
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def test_dry_run_writes_no_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            result = run.run_once(self._args(root, site, state, dry_run=True))
+        self.assertTrue(result["dry_run"])
+        self.assertEqual(result["profile"], "podverse-code-cleaner")
+        self.assertFalse(state.exists())
+
+    def test_verification_failure_records_state_and_opens_no_pr(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            role_module = SimpleNamespace(PROMPT="Role prompt", validate_patch=None)
+            decision = {
+                "action": "pr",
+                "slug": "tidy",
+                "title": "Tidy",
+                "body": "Body",
+                "patch": "diff --git a/src/a.py b/src/a.py\n",
+            }
+            with mock.patch.object(common, "load_app_credentials", return_value=object()), \
+                mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
+                mock.patch.object(common, "ensure_pr_cap", return_value=0), \
+                mock.patch.object(run, "load_role_plugin", return_value=role_module), \
+                mock.patch.object(run, "prepare_scratch_clone", return_value=root / "scratch"), \
+                mock.patch.object(run, "repo_files", return_value=["src/a.py"]), \
+                mock.patch.object(run, "extract_context", return_value=[]), \
+                mock.patch.object(run, "query_model", return_value=decision), \
+                mock.patch.object(run, "apply_patch"), \
+                mock.patch.object(run.publish_pr, "changed_paths", return_value=["src/a.py"]), \
+                mock.patch.object(
+                    run,
+                    "run_verification_gate",
+                    side_effect=common.VerificationFailure("failed", check_index=0, exit_code=1),
+                ), \
+                mock.patch.object(run.publish_pr, "publish_pull_request") as publish, \
+                mock.patch.object(run, "cleanup_scratch") as cleanup:
+                with self.assertRaises(common.BotRefusal):
+                    run.run_once(self._args(root, site, state))
+            publish.assert_not_called()
+            cleanup.assert_called_once()
+            saved = common.load_state(state)
+            self.assertEqual(saved["last_failure"]["stage"], "verification")
+            self.assertEqual(saved["last_failure"]["exit_code"], 1)
+
+    def test_issue_dispatch_publishes_and_saves_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            role_module = SimpleNamespace(PROMPT="Role prompt", validate_patch=None)
+            decision = {
+                "action": "issue",
+                "fingerprint": "docs-sync/broken-link/abc",
+                "title": "Broken link",
+                "body": "Options.",
+            }
+            with mock.patch.object(common, "load_app_credentials", return_value=object()), \
+                mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
+                mock.patch.object(common, "ensure_pr_cap", return_value=0), \
+                mock.patch.object(run, "load_role_plugin", return_value=role_module), \
+                mock.patch.object(run, "prepare_scratch_clone", return_value=root / "scratch"), \
+                mock.patch.object(run, "repo_files", return_value=["src/a.py"]), \
+                mock.patch.object(run, "extract_context", return_value=[]), \
+                mock.patch.object(run, "query_model", return_value=decision), \
+                mock.patch.object(
+                    run.publish_issue,
+                    "publish_issue",
+                    return_value={"status": "ISSUE_OPENED", "url": "https://github.com/podverse/bots/issues/1"},
+                ) as publish_issue, \
+                mock.patch.object(run, "cleanup_scratch"):
+                result = run.run_once(self._args(root, site, state, role="docs-sync"))
+            self.assertEqual(result["status"], "ISSUE_OPENED")
+            publish_issue.assert_called_once()
+            saved = common.load_state(state)
+            self.assertIsNone(saved["last_failure"])
+
+
+if __name__ == "__main__":
+    unittest.main()

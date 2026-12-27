@@ -1,0 +1,145 @@
+{
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "note": "Example only. Copy this file outside the repository to the operator's computer and replace every check command with that repository's deterministic lint, type-check, targeted unit test, and public-text verification commands.",
+  "repositories": [
+    {
+      "repo": "podverse/metaboost",
+      "space": "metaboost",
+      "default_branch": "develop",
+      "public": true,
+      "checks": [
+        "<metaboost lint command>",
+        "<metaboost type-check command>",
+        "<metaboost targeted unit test command>"
+      ],
+      "exclude_paths": []
+    },
+    {
+      "repo": "podverse/metaboost-registry",
+      "space": "metaboost",
+      "default_branch": "main",
+      "public": true,
+      "checks": [
+        "<metaboost-registry lint command>",
+        "<metaboost-registry type-check command>",
+        "<metaboost-registry targeted unit test command>"
+      ],
+      "exclude_paths": []
+    },
+    {
+      "repo": "v4v-io/metaboost-registry",
+      "space": "metaboost",
+      "default_branch": "main",
+      "public": true,
+      "checks": [
+        "<v4v-io metaboost-registry lint command>",
+        "<v4v-io metaboost-registry type-check command>",
+        "<v4v-io metaboost-registry targeted unit test command>"
+      ],
+      "exclude_paths": []
+    },
+    {
+      "repo": "v4v-io/metaboost.cc",
+      "space": "metaboost",
+      "default_branch": "main",
+      "public": true,
+      "checks": [
+        "<metaboost.cc lint command>",
+        "<metaboost.cc type-check command>",
+        "<metaboost.cc targeted unit test command>"
+      ],
+      "exclude_paths": []
+    },
+    {
+      "repo": "podverse/podverse",
+      "space": "podverse",
+      "default_branch": "develop",
+      "public": true,
+      "checks": [
+        "<podverse lint command>",
+        "<podverse type-check command>",
+        "<podverse targeted unit test command>"
+      ],
+      "exclude_paths": []
+    },
+    {
+      "repo": "podverse/org-shared",
+      "space": "podverse",
+      "default_branch": "main",
+      "public": true,
+      "checks": [
+        "<org-shared lint command>",
+        "<org-shared llm scripts test command>",
+        "<org-shared check-public command>"
+      ],
+      "exclude_paths": []
+    },
+    {
+      "repo": "podverse/bots",
+      "space": "podverse",
+      "default_branch": "main",
+      "public": true,
+      "checks": [
+        "bash scripts/check-public.sh",
+        "python3 scripts/pr-bots/test_pr_bot_common.py",
+        "python3 scripts/pr-bots/test_pr_bot_run.py",
+        "python3 scripts/pr-bots/test_publish_pr.py",
+        "python3 scripts/pr-bots/test_publish_issue.py"
+      ],
+      "exclude_paths": []
+    },
+    {
+      "repo": "podverse/partytime",
+      "space": "podverse",
+      "default_branch": "develop",
+      "public": true,
+      "checks": [
+        "<partytime lint command>",
+        "<partytime type-check command>",
+        "<partytime targeted unit test command>"
+      ],
+      "exclude_paths": []
+    },
+    {
+      "repo": "podverse/renovate-config",
+      "space": "podverse",
+      "default_branch": "main",
+      "public": true,
+      "checks": [
+        "<renovate-config validation command>"
+      ],
+      "exclude_paths": []
+    },
+    {
+      "repo": "podverse/k.podcastdj.com",
+      "space": "podverse",
+      "default_branch": "main",
+      "public": true,
+      "checks": [
+        "<k.podcastdj.com lint/validation command>"
+      ],
+      "exclude_paths": []
+    },
+    {
+      "repo": "podverse/pv-nixos-flake",
+      "space": "podverse",
+      "default_branch": "main",
+      "public": true,
+      "checks": [
+        "<pv-nixos-flake validation command>"
+      ],
+      "exclude_paths": []
+    },
+    {
+      "repo": "v4v-io/v4v.io",
+      "space": "podverse",
+      "default_branch": "main",
+      "public": true,
+      "checks": [
+        "<v4v.io lint command>",
+        "<v4v.io build/validation command>"
+      ],
+      "exclude_paths": []
+    }
+  ]
+}

@@ -1,0 +1,273 @@
+"""Tests for shared PR-bot helpers."""
+
+import base64
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+COMMON_PATH = Path(__file__).with_name("pr_bot_common.py")
+SPEC = importlib.util.spec_from_file_location("pr_bot_common", COMMON_PATH)
+common = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(common)
+
+
+class SiteAndStateTest(unittest.TestCase):
+    def test_example_site_loads_and_routes_spaces(self):
+        root = Path(__file__).resolve().parents[2]
+        site = common.load_site(root / "docs" / "pr-bot-site.example.json")
+        self.assertEqual(len(site["repositories"]), 12)
+        self.assertEqual(common.profile_for("metaboost", "code-cleaner"), "metaboost-code-cleaner")
+        self.assertEqual(common.room_for("podverse", "security-scanner"), "Security Scanner")
+        self.assertEqual(common.space_for_repo("v4v-io/metaboost.cc"), "metaboost")
+        self.assertEqual(common.space_for_repo("podverse/bots"), "podverse")
+
+    def test_site_rejects_misrouted_repo_and_missing_checks(self):
+        root = Path(__file__).resolve().parents[2]
+        data = json.loads((root / "docs" / "pr-bot-site.example.json").read_text())
+        bad = json.loads(json.dumps(data))
+        for item in bad["repositories"]:
+            if item["repo"] == "podverse/metaboost":
+                item["space"] = "podverse"
+        with self.assertRaises(common.BotRefusal):
+            common.validate_site(bad)
+        no_checks = json.loads(json.dumps(data))
+        no_checks["repositories"][0]["checks"] = []
+        with self.assertRaises(common.BotRefusal):
+            common.validate_site(no_checks)
+
+    def test_require_outside_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            inside = root / "docs" / "site.json"
+            outside = Path(tmp) / "site.json"
+            with self.assertRaises(common.BotRefusal):
+                common.require_outside_repo(inside, root, "site file")
+            self.assertEqual(
+                common.require_outside_repo(outside, root, "site file"), outside.resolve()
+            )
+
+    def test_state_roundtrip_rotation_and_cooldown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            state = common.load_state(path)
+            self.assertIsNone(state["last_failure"])
+            site = {
+                "repositories": [
+                    {"repo": "podverse/a"},
+                    {"repo": "podverse/b"},
+                ]
+            }
+            entry, slice_index = common.select_repo_slice(site, state)
+            self.assertEqual(entry["repo"], "podverse/a")
+            self.assertEqual(slice_index, 0)
+            common.advance_rotation(site, state, 3)
+            self.assertEqual(state["rotation"], {"repo_index": 0, "slice": 1})
+            common.advance_rotation(site, state, 3)
+            common.advance_rotation(site, state, 3)
+            self.assertEqual(state["rotation"], {"repo_index": 1, "slice": 0})
+            common.mark_fingerprint(
+                state,
+                "podverse/bots",
+                "docs-sync",
+                "fp-1",
+                now=1000,
+                issue=4,
+                url="https://github.com/podverse/bots/issues/4",
+            )
+            self.assertTrue(
+                common.fingerprint_cooling(
+                    state, "podverse/bots", "docs-sync", "fp-1", now=1000 + 10
+                )
+            )
+            self.assertFalse(
+                common.fingerprint_cooling(
+                    state,
+                    "podverse/bots",
+                    "docs-sync",
+                    "fp-1",
+                    now=1000 + common.COOLDOWN_SECONDS + 1,
+                )
+            )
+            common.record_failure(
+                state, "podverse/bots", "docs-sync", "verification", 1, 2, now=50
+            )
+            common.save_state(path, state)
+            loaded = common.load_state(path)
+            self.assertEqual(loaded["fingerprints"]["podverse/bots|docs-sync|fp-1"]["issue"], 4)
+            self.assertEqual(loaded["last_failure"]["exit_code"], 2)
+
+    def test_load_state_rejects_corrupt_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            path.write_text("not json", encoding="utf-8")
+            with self.assertRaises(common.BotRefusal):
+                common.load_state(path)
+
+
+class GuardrailAndRedactionTest(unittest.TestCase):
+    def test_path_guardrails(self):
+        self.assertFalse(common.path_allowed(".env", "code-cleaner"))
+        self.assertFalse(common.path_allowed("apps/web/.env.local", "code-cleaner"))
+        self.assertFalse(common.path_allowed("secrets/app.json", "code-cleaner"))
+        self.assertFalse(common.path_allowed("db/migrations/001.sql", "code-cleaner"))
+        self.assertFalse(common.path_allowed("package-lock.json", "code-cleaner"))
+        self.assertTrue(common.path_allowed("package-lock.json", "dep-hygiene"))
+        self.assertTrue(common.path_allowed("apps/web/src/file.ts", "code-cleaner"))
+        self.assertFalse(common.path_allowed("../escape.ts", "code-cleaner"))
+        self.assertFalse(
+            common.path_allowed("README.md", "docs-sync", extra_denylist=("*.md",))
+        )
+        with self.assertRaises(common.BotRefusal):
+            common.validate_changed_paths(["src/a.py", ".env"], "code-cleaner")
+        with self.assertRaises(common.BotRefusal):
+            common.validate_changed_paths([], "code-cleaner")
+
+    def test_redaction_refuses_without_echoing_value(self):
+        secret = "ghp_" + "A" * 30
+        self.assertEqual(common.find_redaction_match("ok " + secret), "github-token")
+        with self.assertRaises(common.RedactionError) as caught:
+            common.assert_public_text("token " + secret, "PR body")
+        self.assertNotIn(secret, str(caught.exception))
+        for value in (
+            "dev@example.com",
+            "100.64.12.4",
+            "abc.tail1234.ts.net",
+            "ntfy" + ".sh/topic",
+        ):
+            with self.assertRaises(common.RedactionError):
+                common.assert_public_text(value)
+
+    def test_redaction_accepts_normal_text(self):
+        common.assert_public_text("The parser now checks empty input.")
+
+    def test_gitleaks_failure_is_fail_closed(self):
+        calls = []
+
+        class Done(object):
+            returncode = 1
+
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            return Done()
+
+        with mock.patch.object(common.shutil, "which", return_value="/usr/bin/gitleaks"):
+            with self.assertRaises(common.RedactionError):
+                common.assert_public_text("normal text", "PR body", gitleaks=True, runner=fake_run)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--redact", calls[0])
+
+
+class GitHubPublishHelpersTest(unittest.TestCase):
+    TOKEN = "ghs_" + "a" * 30
+
+    def test_token_validation_refuses_personal_tokens(self):
+        self.assertEqual(common.assert_installation_token(self.TOKEN), self.TOKEN)
+        with self.assertRaises(common.BotRefusal):
+            common.assert_installation_token("ghp_" + "a" * 30)
+        with self.assertRaises(common.BotRefusal):
+            common.assert_installation_token("github_pat_" + "a" * 30)
+        with self.assertRaises(common.BotRefusal):
+            common.assert_installation_token("short")
+
+    def test_open_pr_count_filters_role_prefix_and_enforces_cap(self):
+        pulls = [
+            {"head": {"ref": "bot/code-cleaner/one"}},
+            {"head": {"ref": "bot/code-cleaner/two"}},
+            {"head": {"ref": "bot/docs-sync/three"}},
+            {"head": {"ref": "operator/four"}},
+        ]
+        with mock.patch.object(common, "github_request", return_value=pulls):
+            self.assertEqual(
+                common.open_bot_pr_count("podverse/bots", "code-cleaner", self.TOKEN), 2
+            )
+            common.ensure_pr_cap("podverse/bots", "code-cleaner", self.TOKEN, cap=3)
+        three = pulls[:2] + [{"head": {"ref": "bot/code-cleaner/three"}}]
+        with mock.patch.object(common, "github_request", return_value=three):
+            with self.assertRaises(common.BotRefusal):
+                common.ensure_pr_cap("podverse/bots", "code-cleaner", self.TOKEN, cap=3)
+
+    def test_bot_branch_validation(self):
+        self.assertEqual(
+            common.validate_bot_branch("bot/dep-hygiene/fix-lock", role="dep-hygiene"),
+            ("dep-hygiene", "fix-lock"),
+        )
+        for bad in ("main", "feature/x", "bot/code-cleaner/UPPER", "bot/unknown/x"):
+            with self.assertRaises(common.BotRefusal):
+                common.validate_bot_branch(bad)
+
+    def test_mint_app_jwt_and_installation_token(self):
+        captured = {}
+        token = common.mint_installation_token(
+            "app-jwt",
+            "42",
+            request=lambda method, path, **kwargs: captured.update(
+                {"method": method, "path": path, **kwargs}
+            )
+            or {"token": self.TOKEN},
+        )
+        self.assertEqual(token, self.TOKEN)
+        self.assertEqual(captured["path"], "/app/installations/42/access_tokens")
+        jwt = common.mint_app_jwt(
+            "123",
+            "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----",
+            now=1000,
+            signer=lambda pem, data: b"signature",
+        )
+        parts = jwt.split(".")
+        self.assertEqual(len(parts), 3)
+        payload = json.loads(
+            base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)).decode()
+        )
+        self.assertEqual(payload["iss"], "123")
+        self.assertEqual(payload["iat"], 940)
+        self.assertEqual(payload["exp"], 1540)
+        with self.assertRaises(common.BotRefusal):
+            common.mint_installation_token(
+                "jwt", "42", request=lambda *a, **k: {"token": "ghp_" + "a" * 30}
+            )
+
+    def test_credentials_from_env_and_openbao(self):
+        key = "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----"
+        env = {
+            "PODVERSE_PR_BOT_APP_ID": "123",
+            "PODVERSE_PR_BOT_INSTALLATION_ID": "456",
+            "PODVERSE_PR_BOT_APP_PRIVATE_KEY": key,
+        }
+        creds = common.load_app_credentials("podverse", env=env)
+        self.assertEqual((creds.app_id, creds.installation_id), ("123", "456"))
+
+        seen = []
+
+        def reader(path, name):
+            seen.append((path, name))
+            if name.endswith("_env"):
+                return "PR_BOT_APP_ID=77\nPR_BOT_INSTALLATION_ID=88\n"
+            return key
+
+        creds = common.load_app_credentials(
+            "metaboost", env={}, openbao_reader=reader
+        )
+        self.assertEqual((creds.app_id, creds.installation_id), ("77", "88"))
+        self.assertEqual(
+            seen,
+            [
+                ("secret/bots/air", "metaboost-pr-bot_env"),
+                ("secret/bots/air", "metaboost-pr-bot_github_app_pem"),
+            ],
+        )
+        with self.assertRaises(common.BotRefusal):
+            common.load_app_credentials("podverse", env={}, openbao_reader=lambda p, k: "")
+
+    def test_git_auth_env_keeps_token_out_of_argv(self):
+        env = common.git_auth_env(self.TOKEN, base_env={})
+        self.assertEqual(env["GIT_CONFIG_KEY_0"], "http.extraHeader")
+        self.assertIn(self.TOKEN, env["GIT_CONFIG_VALUE_0"])
+
+
+if __name__ == "__main__":
+    unittest.main()
