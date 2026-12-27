@@ -1,0 +1,146 @@
+"""Tests for the bot room reconciler."""
+
+import copy
+import importlib.util
+import json
+import tempfile
+import unittest
+import urllib.parse
+from pathlib import Path
+
+SCRIPT = Path(__file__).with_name("sync-bot-rooms.py")
+SPEC = importlib.util.spec_from_file_location("sync_bot_rooms", SCRIPT)
+rooms = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(rooms)
+
+ROOM_ID = "!room:example.org"
+SPACE_ID = "!space:example.org"
+BOT = "@bot:example.org"
+
+
+class FakeMatrix:
+    def __init__(self, state, media):
+        self.state = state
+        self.media = media
+        self.calls = []
+
+    def request(self, method, path, token, body=None, raw=None, content_type=None, return_raw=False):
+        self.calls.append((method, path, body, raw))
+        if method == "GET" and path.endswith("/state"):
+            room = urllib.parse.unquote(path.split("/rooms/")[1].split("/")[0])
+            return copy.deepcopy(self.state.get(room, []))
+        if method == "GET" and "/media/download/" in path:
+            return self.media
+        if method == "POST" and "/upload" in path:
+            return {"content_uri": "mxc://example.org/new"}
+        return {}
+
+
+class BotRoomTests(unittest.TestCase):
+    def test_manifest_is_valid(self):
+        manifest = rooms.load_manifest(Path(__file__).resolve().parents[1] / "docs" / "bot-rooms.json")
+        self.assertEqual(set(manifest["spaces"]), {"podverse", "metaboost"})
+        self.assertEqual(len(manifest["rooms"]), 20)
+        self.assertEqual(len({room["profile"] for room in manifest["rooms"]}), 20)
+
+    def test_upsert_routes_adds_and_updates_without_touching_other_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.yaml"
+            path.write_text(
+                "gateway:\n"
+                "  profile_routes:\n"
+                "    - name: podverse-general\n"
+                "      platform: matrix\n"
+                "      chat_id: '!old:example.org'\n"
+                "      profile: podverse-general\n"
+                "group_sessions_per_user: true\n",
+                encoding="utf-8",
+            )
+            added, updated = rooms.upsert_routes(
+                path,
+                {
+                    "podverse-general": "!new:example.org",
+                    "podverse-code-cleaner": "!cleaner:example.org",
+                },
+            )
+            self.assertEqual((added, updated), (1, 1))
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("chat_id: '!new:example.org'", text)
+            self.assertIn("chat_id: '!cleaner:example.org'", text)
+            self.assertIn("group_sessions_per_user: true", text)
+            self.assertFalse(any(p.name.startswith("config.yaml.tmp") for p in Path(tmp).iterdir()))
+
+            self.assertEqual(rooms.upsert_routes(path, {"podverse-code-cleaner": "!cleaner:example.org"}), (0, 0))
+
+    def _room(self):
+        avatar = b"desired-avatar"
+        state = {
+            ROOM_ID: [
+                {"type": "m.room.name", "state_key": "", "content": {"name": "General"}},
+                {"type": "m.room.topic", "state_key": "", "content": {"topic": "Topic"}},
+                {"type": "m.room.avatar", "state_key": "", "content": {"url": "mxc://example.org/a"}},
+                {"type": "m.space.parent", "state_key": SPACE_ID, "content": {"via": ["example.org"]}},
+                {"type": "m.room.member", "state_key": BOT, "content": {"membership": "join"}},
+            ],
+            SPACE_ID: [
+                {"type": "m.space.child", "state_key": ROOM_ID, "content": {"via": ["example.org"]}}
+            ],
+        }
+        return state, avatar
+
+    def test_matching_room_has_no_changes(self):
+        state, avatar = self._room()
+        matrix = FakeMatrix(state, avatar)
+        desired = {
+            "title": "General",
+            "topic": "Topic",
+            "avatar": "general.jpg",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "general.jpg").write_bytes(avatar)
+            room_id, changes, created = rooms.reconcile_room(
+                matrix, "personal", "bot", BOT, SPACE_ID, "example.org", desired, ROOM_ID, Path(tmp), False
+            )
+        self.assertEqual((room_id, changes, created), (ROOM_ID, [], False))
+        self.assertTrue(all(call[0] == "GET" for call in matrix.calls))
+
+    def test_only_different_fields_are_updated(self):
+        state, avatar = self._room()
+        state[ROOM_ID][0]["content"]["name"] = "Old"
+        state[ROOM_ID][1]["content"]["topic"] = "Old topic"
+        matrix = FakeMatrix(state, b"other-avatar")
+        desired = {
+            "title": "General",
+            "topic": "Topic",
+            "avatar": "general.jpg",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "general.jpg").write_bytes(avatar)
+            room_id, changes, created = rooms.reconcile_room(
+                matrix, "personal", "bot", BOT, SPACE_ID, "example.org", desired, ROOM_ID, Path(tmp), False
+            )
+        self.assertEqual((room_id, created), (ROOM_ID, False))
+        self.assertEqual(changes, ["title", "topic", "avatar"])
+        paths = [urllib.parse.unquote(call[1]) for call in matrix.calls if call[0] in {"PUT", "POST"}]
+        self.assertTrue(any(p.endswith("/state/m.room.name/") for p in paths))
+        self.assertTrue(any(p.endswith("/state/m.room.topic/") for p in paths))
+        self.assertTrue(any(p.endswith("/state/m.room.avatar/") for p in paths))
+        self.assertFalse(any("m.space.child" in p or "m.space.parent" in p for p in paths))
+        self.assertFalse(any("delete" in p for p in paths))
+
+    def test_dry_run_does_not_mutate(self):
+        state, avatar = self._room()
+        state[ROOM_ID][0]["content"]["name"] = "Old"
+        matrix = FakeMatrix(state, avatar)
+        desired = {"title": "General", "topic": "Topic", "avatar": "general.jpg"}
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "general.jpg").write_bytes(avatar)
+            _, changes, _ = rooms.reconcile_room(
+                matrix, "personal", "bot", BOT, SPACE_ID, "example.org", desired, ROOM_ID, Path(tmp), True
+            )
+        self.assertEqual(changes, ["title"])
+        self.assertTrue(all(call[0] == "GET" for call in matrix.calls))
+
+
+if __name__ == "__main__":
+    unittest.main()
