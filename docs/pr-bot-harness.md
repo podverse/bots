@@ -214,12 +214,19 @@ Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
 
 ## Tests
 
-Run the shared unit tests and public-repo guard:
+Run the shared and role unit tests plus the public-repo guard:
 
 ```bash
 python3 scripts/pr-bots/test_pr_bot_common.py
 python3 scripts/pr-bots/test_pr_bot_run.py
 python3 scripts/pr-bots/test_publish_pr.py
 python3 scripts/pr-bots/test_publish_issue.py
+python3 scripts/pr-bots/test_code_cleaner.py
+python3 scripts/pr-bots/test_docs_sync.py
+python3 scripts/pr-bots/test_security_scanner.py
+python3 scripts/pr-bots/test_guidance_auditor.py
+python3 scripts/pr-bots/test_ci_optimizer.py
+python3 scripts/pr-bots/test_dep_hygiene.py
+python3 scripts/pr-bots/test_test_gaps.py
 bash scripts/check-public.sh
 ```
