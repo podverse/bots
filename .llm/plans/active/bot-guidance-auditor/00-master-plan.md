@@ -53,7 +53,7 @@ Passively audit AI/LLM guidance files across Podverse organization nextgen repos
 ## Handoff
 
 - **Done:** Recorded the guidance-auditor plan on PR #15; resolved plan scope, guardrails, and Element room/profile mapping decisions. Shared governance and harness landed in `podverse/org-shared` #165, `podverse/podverse` #1179, `podverse/metaboost` #233, `podverse/bots` #21 and #20. Implemented and merged the guidance-auditor role in https://github.com/podverse/bots/pull/27 (`f5c9672`) with `docs/guidance-auditor.md`, `scripts/pr-bots/roles/guidance_auditor.py`, and `scripts/pr-bots/test_guidance_auditor.py`; role tests and `scripts/check-public.sh` passed.
-- **Next agent work:** None for guidance-auditor implementation. This plan-only draft PR #15 stays draft and unmerged; close it with a comment linking implementation PR #27.
+- **Next agent work:** None for guidance-auditor implementation. This plan-only draft PR #15 stays draft and unmerged; it was closed with a comment linking implementation PR #27.
 - **Operator decisions:** Resolved; none open.
 - **Operator actions:** Provision the Podverse and MetaBoost GitHub Apps and installations, store their keys in OpenBao under `secret/bots/air`, create the Element rooms and Hermes profiles/job directories for `podverse-guidance-auditor` and `metaboost-guidance-auditor`, place the real site inventory and state/private-findings files outside the repository, run the real dry-runs, and run a first live pass verifying redaction, PR cap, and scratch cleanup.
 - **Open questions and blockers:** None.
