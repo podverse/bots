@@ -12,7 +12,7 @@ codebase.
 | Hermes profile | `podverse-guidance-auditor` | `metaboost-guidance-auditor` |
 | Element room | **Guidance Auditor** in **Podverse bots** | **Guidance Auditor** in **MetaBoost bots** |
 | Model | DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) | Same |
-| PR cap | Max 3 open PRs per role per repo | Same |
+| PR cap | Max 3 open bot PRs per repo across roles; max 3 per role (site-configurable) | Same |
 | PR posture | Ready-for-review PR only; never draft | Same |
 
 MetaBoost repositories (`podverse/metaboost`, `podverse/metaboost-registry`)
