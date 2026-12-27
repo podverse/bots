@@ -19,7 +19,7 @@ class SiteAndStateTest(unittest.TestCase):
     def test_example_site_loads_and_routes_spaces(self):
         root = Path(__file__).resolve().parents[2]
         site = common.load_site(root / "docs" / "pr-bot-site.example.json")
-        self.assertEqual(len(site["repositories"]), 7)
+        self.assertEqual(len(site["repositories"]), 9)
         self.assertEqual(common.profile_for("metaboost", "code-cleaner"), "metaboost-code-cleaner")
         self.assertEqual(common.room_for("podverse", "security-scanner"), "Security Scanner")
         self.assertEqual(common.space_for_repo("podverse/metaboost"), "metaboost")
@@ -43,15 +43,13 @@ class SiteAndStateTest(unittest.TestCase):
             common.validate_site(no_checks)
         private_repo = json.loads(json.dumps(data))
         private_repo["repositories"][0]["public"] = False
-        with self.assertRaises(common.BotRefusal):
-            common.validate_site(private_repo)
+        common.validate_site(private_repo)
         unknown_repo = json.loads(json.dumps(data))
         unknown_repo["repositories"][0]["repo"] = "podverse/not-enrolled"
         with self.assertRaises(common.BotRefusal):
             common.validate_site(unknown_repo)
-        for excluded in ("podverse/k.podcastdj.com", "podverse/pv-nixos-flake"):
-            with self.assertRaises(common.BotRefusal):
-                common.space_for_repo(excluded)
+        self.assertEqual(common.space_for_repo("podverse/k.podcastdj.com"), "podverse")
+        self.assertEqual(common.space_for_repo("podverse/pv-nixos-flake"), "podverse")
 
     def test_require_outside_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -207,6 +205,65 @@ class GitHubPublishHelpersTest(unittest.TestCase):
         with mock.patch.object(common, "github_request", return_value=three):
             with self.assertRaises(common.BotRefusal):
                 common.ensure_pr_cap("podverse/bots", "code-cleaner", self.TOKEN, cap=3)
+
+    def test_branch_protection_requires_rules_approval_and_no_bypass(self):
+        base_rules = [
+            {"type": "deletion", "ruleset_id": 10},
+            {"type": "non_fast_forward", "ruleset_id": 10},
+            {
+                "type": "pull_request",
+                "ruleset_id": 10,
+                "parameters": {"required_approving_review_count": 1},
+            },
+        ]
+
+        def fake_request(method, path, **kwargs):
+            if path == "/repos/podverse/bots/rules/branches/main":
+                return base_rules
+            if path == "/repos/podverse/bots/rulesets/10":
+                return {"current_user_can_bypass": "never"}
+            raise AssertionError(path)
+
+        with mock.patch.object(common, "github_request", fake_request):
+            self.assertTrue(
+                common.assert_branch_protection("podverse/bots", "main", self.TOKEN)
+            )
+
+        with mock.patch.object(
+            common,
+            "github_request",
+            side_effect=lambda method, path, **kwargs: base_rules[:-1]
+            if path.endswith("/rules/branches/main")
+            else {"current_user_can_bypass": "never"},
+        ):
+            with self.assertRaises(common.BotRefusal):
+                common.assert_branch_protection("podverse/bots", "main", self.TOKEN)
+
+        no_review = list(base_rules)
+        no_review[-1] = {
+            "type": "pull_request",
+            "ruleset_id": 10,
+            "parameters": {"required_approving_review_count": 0},
+        }
+        with mock.patch.object(
+            common,
+            "github_request",
+            side_effect=lambda method, path, **kwargs: no_review
+            if path.endswith("/rules/branches/main")
+            else {"current_user_can_bypass": "never"},
+        ):
+            with self.assertRaises(common.BotRefusal):
+                common.assert_branch_protection("podverse/bots", "main", self.TOKEN)
+
+        with mock.patch.object(
+            common,
+            "github_request",
+            side_effect=lambda method, path, **kwargs: base_rules
+            if path.endswith("/rules/branches/main")
+            else {"current_user_can_bypass": "always"},
+        ):
+            with self.assertRaises(common.BotRefusal):
+                common.assert_branch_protection("podverse/bots", "main", self.TOKEN)
 
     def test_bot_branch_validation(self):
         self.assertEqual(

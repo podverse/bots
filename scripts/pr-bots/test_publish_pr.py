@@ -74,6 +74,7 @@ class PublishPrTest(unittest.TestCase):
                 return {"url": "https://github.com/podverse/bots/pull/9", "number": 9}
 
             with mock.patch.object(publish_pr, "changed_paths", return_value=["src/app.py"]), \
+                mock.patch.object(common, "assert_branch_protection", return_value=True), \
                 mock.patch.object(common, "ensure_pr_cap", return_value=0) as cap, \
                 mock.patch.object(common, "remote_branch_exists", return_value=False), \
                 mock.patch.object(common, "run_git", side_effect=fake_run_git), \
@@ -136,6 +137,7 @@ class PublishPrTest(unittest.TestCase):
     def test_publish_pull_request_stops_at_cap(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(publish_pr, "changed_paths", return_value=["src/a.py"]), \
+                mock.patch.object(common, "assert_branch_protection", return_value=True), \
                 mock.patch.object(
                     common,
                     "ensure_pr_cap",
