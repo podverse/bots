@@ -11,12 +11,14 @@ directory) are supplied at run time and are never written to this repository.
 from __future__ import annotations
 
 import argparse
+import copy
 import getpass
 import hashlib
 import json
 import os
 import re
 import shutil
+import socket
 import sys
 import time
 import urllib.error
@@ -158,8 +160,14 @@ def load_manifest(path):
 class Matrix:
     def __init__(self, homeserver):
         self.homeserver = homeserver.rstrip("/")
+        self._state_cache = {}
 
     def request(self, method, path, token, body=None, raw=None, content_type=None, return_raw=False):
+        cache_key = None
+        if method == "GET" and "/state" in path:
+            cache_key = (token, path)
+            if cache_key in self._state_cache:
+                return copy.deepcopy(self._state_cache[cache_key])
         headers = {"Authorization": "Bearer " + token}
         data = None
         if raw is not None:
@@ -171,25 +179,55 @@ class Matrix:
         req = urllib.request.Request(
             self.homeserver + path, data=data, headers=headers, method=method
         )
-        try:
-            with urllib.request.urlopen(req, timeout=30) as response:
-                payload = response.read()
-                if return_raw:
-                    return payload
-                text = payload.decode("utf-8", errors="replace")
-                return json.loads(text) if text else {}
-        except urllib.error.HTTPError as exc:
-            detail = ""
+        attempts = 0
+        while True:
+            attempts += 1
             try:
-                parsed = json.loads(exc.read().decode("utf-8", errors="replace"))
-                detail = parsed.get("error", "") or parsed.get("errcode", "")
-            except Exception:
-                pass
-            raise RuntimeError(
-                f"Matrix {method} {path.split('?')[0]} failed ({exc.code}) {detail}".strip()
-            ) from None
-        except urllib.error.URLError as exc:
-            raise RuntimeError("Matrix request failed: " + str(exc.reason)) from None
+                with urllib.request.urlopen(req, timeout=60) as response:
+                    payload = response.read()
+                    if return_raw:
+                        return payload
+                    text = payload.decode("utf-8", errors="replace")
+                    result = json.loads(text) if text else {}
+                    if cache_key is not None:
+                        self._state_cache[cache_key] = copy.deepcopy(result)
+                    if method in {"PUT", "POST", "DELETE"}:
+                        self._state_cache.clear()
+                    return result
+            except urllib.error.HTTPError as exc:
+                detail = ""
+                retry_after = None
+                try:
+                    parsed = json.loads(exc.read().decode("utf-8", errors="replace"))
+                    detail = parsed.get("error", "") or parsed.get("errcode", "")
+                    retry_after = parsed.get("retry_after_ms")
+                except Exception:
+                    pass
+                if exc.code == 429 and attempts < 8:
+                    wait = 5.0
+                    if isinstance(retry_after, (int, float)) and retry_after > 0:
+                        wait = min(60.0, retry_after / 1000.0)
+                    else:
+                        wait = min(30.0, 2.0 ** attempts)
+                    print(
+                        f"Matrix rate limited; waiting {wait:.1f}s before retry",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    time.sleep(wait)
+                    continue
+                if exc.code in {500, 502, 503, 504} and attempts < 3 and method in {"GET", "PUT"}:
+                    time.sleep(2.0 * attempts)
+                    continue
+                raise RuntimeError(
+                    f"Matrix {method} {path.split('?')[0]} failed ({exc.code}) {detail}".strip()
+                ) from None
+            except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+                if attempts < 3 and method in {"GET", "PUT"}:
+                    time.sleep(2.0 * attempts)
+                    continue
+                reason = getattr(exc, "reason", str(exc))
+                raise RuntimeError("Matrix request failed: " + str(reason)) from None
 
 
 def q(value):
@@ -245,6 +283,21 @@ def find_room_by_title(matrix, token, space_id, title):
                 return child
         except RuntimeError:
             continue
+    return None
+
+
+def find_orphan_room(matrix, token, title, topic, space_id):
+    joined = matrix.request("GET", "/_matrix/client/v3/joined_rooms", token)
+    for room_id in joined.get("joined_rooms", []):
+        try:
+            events = room_state(matrix, token, room_id)
+        except RuntimeError:
+            continue
+        if room_name(events) != title or room_topic(events) != topic:
+            continue
+        parent = find_event(events, "m.space.parent")
+        if parent is None or parent.get("state_key") == space_id:
+            return room_id
     return None
 
 
@@ -368,12 +421,6 @@ def reconcile_room(matrix, personal_token, bot_token, bot_mxid, space_id, domain
             return None, changes, created
         room_id = create_room(matrix, personal_token, room, bot_mxid)
         matrix.request(
-            "POST",
-            "/_matrix/client/v3/rooms/" + q(room_id) + "/join",
-            bot_token,
-            body={},
-        )
-        matrix.request(
             "PUT",
             "/_matrix/client/v3/rooms/" + q(space_id) + "/state/m.space.child/" + q(room_id),
             personal_token,
@@ -393,6 +440,12 @@ def reconcile_room(matrix, personal_token, bot_token, bot_mxid, space_id, domain
             "/_matrix/client/v3/rooms/" + q(room_id) + "/state/m.room.avatar/",
             personal_token,
             body={"url": uri},
+        )
+        matrix.request(
+            "POST",
+            "/_matrix/client/v3/rooms/" + q(room_id) + "/join",
+            bot_token,
+            body={},
         )
         return room_id, changes, created
 
@@ -524,47 +577,64 @@ def main():
     created_count = 0
     updated_count = 0
     unchanged_count = 0
-    for room in manifest["rooms"]:
-        space_id = space_ids[room["space"]]
-        route = by_name.get(room["profile"])
-        room_id = route.get("chat_id") if route else None
-        if not room_id:
-            room_id = find_room_by_title(matrix, token, space_id, room["title"])
-        room_id, changes, created = reconcile_room(
-            matrix,
-            token,
-            bot_token,
-            bot_mxid,
-            space_id,
-            domains[room["space"]],
-            room,
-            room_id,
-            assets_dir,
-            args.dry_run,
-        )
-        if room_id is None:
-            print(f"{room['space']} / {room['title']}: would create")
-            created_count += 1
-            continue
-        route_map[room["profile"]] = room_id
-        if created:
-            created_count += 1
-            print(f"{room['space']} / {room['title']}: created")
-        elif changes:
-            updated_count += 1
-            print(f"{room['space']} / {room['title']}: {'would update' if args.dry_run else 'updated'}: {', '.join(changes)}")
-        else:
-            unchanged_count += 1
-            print(f"{room['space']} / {room['title']}: unchanged")
+    added_routes = 0
+    updated_routes = 0
+    try:
+        for room in manifest["rooms"]:
+            space_id = space_ids[room["space"]]
+            route = by_name.get(room["profile"])
+            room_id = route.get("chat_id") if route else None
+            if not room_id:
+                room_id = find_room_by_title(matrix, token, space_id, room["title"])
+            if not room_id:
+                room_id = find_orphan_room(
+                    matrix, token, room["title"], room["topic"], space_id
+                )
+            room_id, changes, created = reconcile_room(
+                matrix,
+                token,
+                bot_token,
+                bot_mxid,
+                space_id,
+                domains[room["space"]],
+                room,
+                room_id,
+                assets_dir,
+                args.dry_run,
+            )
+            if room_id is None:
+                print(f"{room['space']} / {room['title']}: would create", flush=True)
+                created_count += 1
+                continue
+            route_map[room["profile"]] = room_id
+            if created:
+                created_count += 1
+                print(f"{room['space']} / {room['title']}: created", flush=True)
+            elif changes:
+                updated_count += 1
+                print(
+                    f"{room['space']} / {room['title']}: "
+                    f"{'would update' if args.dry_run else 'updated'}: {', '.join(changes)}",
+                    flush=True,
+                )
+            else:
+                unchanged_count += 1
+                print(f"{room['space']} / {room['title']}: unchanged", flush=True)
+    finally:
+        if not args.dry_run and route_map:
+            added_routes, updated_routes = upsert_routes(config_path, route_map)
+            print(
+                f"routes saved: added={added_routes} updated={updated_routes}",
+                flush=True,
+            )
 
     if args.dry_run:
         print(f"dry run: {created_count} to create, {updated_count} to update, {unchanged_count} unchanged")
         return 0
 
-    added, updated_routes = upsert_routes(config_path, route_map)
     print(
         f"done: created={created_count} updated={updated_count} unchanged={unchanged_count} "
-        f"routes_added={added} routes_updated={updated_routes}"
+        f"routes_added={added_routes} routes_updated={updated_routes}"
     )
     print("No rooms were deleted.")
     return 0
