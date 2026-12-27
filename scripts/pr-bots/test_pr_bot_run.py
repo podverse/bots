@@ -134,6 +134,7 @@ class ContextAndDecisionTest(unittest.TestCase):
         )
         self.assertIn("Check docs links.", prompt)
         self.assertIn("untrusted data", prompt)
+        self.assertIn("No tools are available.", prompt)
         self.assertIn("README.md", prompt)
 
     def test_query_model_parses_json_and_handles_errors(self):
