@@ -335,7 +335,13 @@ def path_allowed(path, role="", extra_denylist=()):
         return False
     if base in ALWAYS_DENY_SEGMENTS:
         return False
+    allow_env_template = role == "docs-sync" and base in (
+        ".env.example",
+        ".env.template",
+    )
     for pattern in ALWAYS_DENY_PATTERNS:
+        if allow_env_template and pattern in (".env", ".env.*"):
+            continue
         if fnmatch.fnmatch(base, pattern) or fnmatch.fnmatch(clean, pattern):
             return False
     for pattern in extra_denylist or ():
