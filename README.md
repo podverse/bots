@@ -25,6 +25,19 @@ what the bot may do with those facts. It does not list a deployment's hosts. The
 operator's site file does. [docs/site.example.json](docs/site.example.json) is the
 shape, with placeholder origins.
 
+## Model policy
+
+Every passive bot, triage, and CI-triage model call uses a pinned standard
+OpenCode Go chat model and explicit reasoning level through the fail-closed guard
+in [docs/model-policy.md](docs/model-policy.md). The guard checks the profile,
+live Go catalog, reasoning support, and Go usage before any provider request.
+
+```bash
+python3 scripts/model-policy/model_policy.py \
+  --profile podverse-code-cleaner --role code-cleaner
+python3 scripts/model-policy/test_model_policy.py
+```
+
 ## Stack
 
 The operator brings the computer. These choices are fixed:

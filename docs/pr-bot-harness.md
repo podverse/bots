@@ -18,9 +18,12 @@ until deterministic scripts validate it.
 ## Model and identity
 
 All passive PR bots use **DeepSeek V4.1 Flash 1214**
-(`opencode-go/deepseek-v4.1-flash`) through Hermes Agent, following
+(`opencode-go/deepseek-v4.1-flash`) through Hermes Agent with the explicit
+reasoning level pinned per role in [model-policy.md](model-policy.md), following
 `hermes-one-job`: one Hermes profile, one Element room, and one job directory per
-role and Element space.
+role and Element space. The model guard fails closed with `SKIP_MODEL` before
+cloning or calling the model when the profile, role selection, live Go catalog,
+or Go usage is refused.
 
 | Role | Profile (both spaces) | Element room title | Job directory |
 | --- | --- | --- | --- |
@@ -247,9 +250,12 @@ Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
 
 ## Tests
 
-Run the shared and role unit tests plus the public-repo guard:
+Run the shared model guard, shared and role unit tests, plus the public-repo
+guard:
 
 ```bash
+python3 scripts/model-policy/test_model_policy.py
+python3 scripts/model-policy/model_policy.py --profile podverse-code-cleaner --role code-cleaner
 python3 scripts/pr-bots/test_pr_bot_common.py
 python3 scripts/pr-bots/test_pr_bot_run.py
 python3 scripts/pr-bots/test_publish_pr.py
