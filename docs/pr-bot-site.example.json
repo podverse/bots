@@ -92,26 +92,6 @@
         "<renovate-config validation command>"
       ],
       "exclude_paths": []
-    },
-    {
-      "repo": "podverse/k.podcastdj.com",
-      "space": "podverse",
-      "default_branch": "main",
-      "public": true,
-      "checks": [
-        "<k.podcastdj.com lint/validation command>"
-      ],
-      "exclude_paths": []
-    },
-    {
-      "repo": "podverse/pv-nixos-flake",
-      "space": "podverse",
-      "default_branch": "main",
-      "public": true,
-      "checks": [
-        "<pv-nixos-flake validation command>"
-      ],
-      "exclude_paths": []
     }
   ]
 }

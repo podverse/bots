@@ -19,7 +19,7 @@ class SiteAndStateTest(unittest.TestCase):
     def test_example_site_loads_and_routes_spaces(self):
         root = Path(__file__).resolve().parents[2]
         site = common.load_site(root / "docs" / "pr-bot-site.example.json")
-        self.assertEqual(len(site["repositories"]), 9)
+        self.assertEqual(len(site["repositories"]), 7)
         self.assertEqual(common.profile_for("metaboost", "code-cleaner"), "metaboost-code-cleaner")
         self.assertEqual(common.room_for("podverse", "security-scanner"), "Security Scanner")
         self.assertEqual(common.space_for_repo("podverse/metaboost"), "metaboost")
@@ -41,6 +41,17 @@ class SiteAndStateTest(unittest.TestCase):
         no_checks["repositories"][0]["checks"] = []
         with self.assertRaises(common.BotRefusal):
             common.validate_site(no_checks)
+        private_repo = json.loads(json.dumps(data))
+        private_repo["repositories"][0]["public"] = False
+        with self.assertRaises(common.BotRefusal):
+            common.validate_site(private_repo)
+        unknown_repo = json.loads(json.dumps(data))
+        unknown_repo["repositories"][0]["repo"] = "podverse/not-enrolled"
+        with self.assertRaises(common.BotRefusal):
+            common.validate_site(unknown_repo)
+        for excluded in ("podverse/k.podcastdj.com", "podverse/pv-nixos-flake"):
+            with self.assertRaises(common.BotRefusal):
+                common.space_for_repo(excluded)
 
     def test_require_outside_repo(self):
         with tempfile.TemporaryDirectory() as tmp:

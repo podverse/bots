@@ -61,8 +61,6 @@ SPACES = {
             "podverse/bots",
             "podverse/partytime",
             "podverse/renovate-config",
-            "podverse/k.podcastdj.com",
-            "podverse/pv-nixos-flake",
         ),
     },
     "metaboost": {
@@ -384,7 +382,9 @@ def validate_site(data):
         seen.add(repo)
         space = validate_space(raw.get("space"))
         expected = REPO_SPACE.get(repo)
-        if expected is not None and expected != space:
+        if expected is None:
+            raise BotRefusal("repository is not in the PR-bot inventory: " + repo)
+        if expected != space:
             raise BotRefusal("repository routed to wrong space: " + repo)
         branch = raw.get("default_branch")
         if (
@@ -398,6 +398,11 @@ def validate_site(data):
         public = raw.get("public")
         if not isinstance(public, bool):
             raise BotRefusal("public flag must be boolean for " + repo)
+        if not public:
+            raise BotRefusal(
+                "private repository is not eligible for PR-bot enrollment without server-side branch protection: "
+                + repo
+            )
         checks = raw.get("checks")
         if (
             not isinstance(checks, list)
