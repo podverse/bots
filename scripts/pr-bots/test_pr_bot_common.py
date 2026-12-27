@@ -237,6 +237,19 @@ class GitHubPublishHelpersTest(unittest.TestCase):
                 "jwt", "42", request=lambda *a, **k: {"token": "ghp_" + "a" * 30}
             )
 
+    def test_openssl_signer_keeps_binary_signature_bytes(self):
+        done = mock.Mock(returncode=0, stdout=b"\xed\x01\x02\x03")
+        with mock.patch.object(common.shutil, "which", return_value="/usr/bin/openssl"), mock.patch.object(
+            common.subprocess, "run", return_value=done
+        ) as run:
+            signature = common._openssl_sign_rs256(
+                "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----",
+                b"signing-input",
+            )
+        self.assertEqual(signature, b"\xed\x01\x02\x03")
+        self.assertIsInstance(run.call_args.kwargs["input"], bytes)
+        self.assertFalse(run.call_args.kwargs.get("text", False))
+
     def test_credentials_from_env_and_openbao(self):
         key = "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----"
         env = {
