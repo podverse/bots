@@ -1,6 +1,6 @@
 {
   "model": "opencode-go/deepseek-v4.1-flash",
-  "note": "Example only. Copy this file outside the repository to the operator's computer and replace every check command with that repository's deterministic lint, type-check, targeted unit test, and public-text verification commands.",
+  "note": "Example only. Copy this file outside the repository to the operator's computer and replace every check command with that repository's deterministic lint, type-check, targeted unit test, and public-text verification commands. Optional max_open_prs and max_open_prs_per_role fields override the repo-wide and per-role open bot PR caps; both default to 3 and must be integers from 1 to 20 when present.",
   "repositories": [
     {
       "repo": "podverse/metaboost",

@@ -508,7 +508,27 @@ def run_once(args):
     common.require_outside_repo(scratch_root, repo_root, "scratch root")
     credentials = common.load_app_credentials(entry["space"])
     token = common.mint_github_token(credentials)
-    common.ensure_pr_cap(entry["repo"], args.role, token, cap=common.OPEN_PR_CAP)
+    cap = common.check_pr_caps(
+        entry["repo"],
+        args.role,
+        token,
+        repo_cap=entry["max_open_prs"],
+        role_cap=entry["max_open_prs_per_role"],
+    )
+    if not cap["ok"]:
+        common.record_skip(state, entry["repo"], args.role, cap["reason"])
+        common.advance_rotation_repo(site, state)
+        common.save_state(
+            args.state, state, repo_root=repo_root, enforce_outside=True
+        )
+        return {
+            "status": "SKIP_CAP",
+            "repo": entry["repo"],
+            "role": args.role,
+            "reason": cap["reason"],
+            "repo_open": cap["repo_open"],
+            "role_open": cap["role_open"],
+        }
     role_module = load_role_plugin(args.role, roles_dir=args.roles_dir)
     repo_dir = prepare_scratch_clone(
         entry["repo"],
@@ -518,6 +538,7 @@ def run_once(args):
         repo_root=repo_root,
     )
     slice_count = 1
+    branch = ""
     try:
         all_files = repo_files(repo_dir, args.role, entry["exclude_paths"])
         slice_count = max(
@@ -538,6 +559,21 @@ def run_once(args):
             query_model(profile, prompt), args.role, role_module
         )
         if decision["action"] == "pr":
+            branch = "bot/" + args.role + "/" + decision["slug"]
+            if common.remote_branch_exists(repo_dir, entry["repo"], branch, token):
+                common.record_skip(
+                    state, entry["repo"], args.role, "branch-exists"
+                )
+                common.advance_rotation(site, state, slice_count)
+                common.save_state(
+                    args.state, state, repo_root=repo_root, enforce_outside=True
+                )
+                return {
+                    "status": "SKIP_BRANCH_EXISTS",
+                    "repo": entry["repo"],
+                    "role": args.role,
+                    "branch": branch,
+                }
             apply_patch(repo_dir, decision["patch"])
             paths = publish_pr.changed_paths(repo_dir)
             common.validate_changed_paths(
@@ -568,6 +604,8 @@ def run_once(args):
                 checks=entry["checks"],
                 base_branch=entry["default_branch"],
                 gitleaks=args.gitleaks,
+                repo_cap=entry["max_open_prs"],
+                role_cap=entry["max_open_prs_per_role"],
             )
         elif decision["action"] == "issue":
             common.assert_public_text(
@@ -617,6 +655,32 @@ def run_once(args):
             args.state, state, repo_root=repo_root, enforce_outside=True
         )
         return result
+    except common.BotCapReached as exc:
+        common.record_skip(state, entry["repo"], args.role, exc.reason)
+        common.advance_rotation(site, state, slice_count)
+        common.save_state(
+            args.state, state, repo_root=repo_root, enforce_outside=True
+        )
+        return {
+            "status": "SKIP_CAP",
+            "repo": entry["repo"],
+            "role": args.role,
+            "reason": exc.reason,
+            "repo_open": exc.repo_open,
+            "role_open": exc.role_open,
+        }
+    except common.BotBranchExists:
+        common.record_skip(state, entry["repo"], args.role, "branch-exists")
+        common.advance_rotation(site, state, slice_count)
+        common.save_state(
+            args.state, state, repo_root=repo_root, enforce_outside=True
+        )
+        return {
+            "status": "SKIP_BRANCH_EXISTS",
+            "repo": entry["repo"],
+            "role": args.role,
+            "branch": branch,
+        }
     except common.VerificationFailure as exc:
         common.record_failure(
             state,

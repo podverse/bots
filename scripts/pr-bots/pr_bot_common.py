@@ -26,7 +26,13 @@ from pathlib import Path
 MODEL = "opencode-go/deepseek-v4.1-flash"
 MODEL_LABEL = "DeepSeek V4.1 Flash 1214"
 APP_PROFILE = "podverse-pr-bot"
-OPEN_PR_CAP = 3
+PR_BOT_LABEL = "pr-bot"
+PR_BOT_ROLE_LABEL_PREFIX = "pr-bot:"
+OPEN_PR_CAP_PER_REPO = 3
+OPEN_PR_CAP_PER_ROLE = 3
+OPEN_PR_CAP = OPEN_PR_CAP_PER_ROLE
+SITE_CAP_MIN = 1
+SITE_CAP_MAX = 20
 DEFAULT_API_URL = "https://api.github.com"
 DEFAULT_OPENBAO_PATH = "secret/bots/runner"
 DEFAULT_SLICE_SIZE = 25
@@ -167,6 +173,20 @@ class BotRefusal(Exception):
     """A safe, operator-readable refusal. Never include secret values."""
 
 
+class BotCapReached(BotRefusal):
+    """A quiet skip because the repository or per-role open PR cap is reached."""
+
+    def __init__(self, reason="", repo_open=0, role_open=0):
+        self.reason = reason or "cap"
+        self.repo_open = int(repo_open)
+        self.role_open = int(role_open)
+        super().__init__("open PR cap reached: " + self.reason)
+
+
+class BotBranchExists(BotRefusal):
+    """A quiet skip because the target bot branch already exists."""
+
+
 class RedactionError(BotRefusal):
     """Public text matched a secret or private-data shape."""
 
@@ -212,6 +232,30 @@ def validate_slug(slug):
     if not isinstance(slug, str) or not SLUG_RE.match(slug):
         raise BotRefusal("invalid branch slug")
     return slug
+
+
+def pr_bot_labels(role):
+    validate_role(role)
+    return [PR_BOT_LABEL, PR_BOT_ROLE_LABEL_PREFIX + role]
+
+
+def _validate_site_cap(raw, key, default, repo):
+    if key not in raw:
+        return default
+    value = raw.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise BotRefusal(key + " must be an integer for " + repo)
+    if value < SITE_CAP_MIN or value > SITE_CAP_MAX:
+        raise BotRefusal(
+            key
+            + " must be between "
+            + str(SITE_CAP_MIN)
+            + " and "
+            + str(SITE_CAP_MAX)
+            + " for "
+            + repo
+        )
+    return value
 
 
 def validate_fingerprint(fingerprint):
@@ -413,6 +457,12 @@ def validate_site(data):
             isinstance(item, str) and item.strip() for item in exclude
         ):
             raise BotRefusal("exclude_paths must be a list of strings for " + repo)
+        max_open_prs = _validate_site_cap(
+            raw, "max_open_prs", OPEN_PR_CAP_PER_REPO, repo
+        )
+        max_open_prs_per_role = _validate_site_cap(
+            raw, "max_open_prs_per_role", OPEN_PR_CAP_PER_ROLE, repo
+        )
         cleaned.append(
             {
                 "repo": repo,
@@ -421,6 +471,8 @@ def validate_site(data):
                 "public": public,
                 "checks": [item.strip() for item in checks],
                 "exclude_paths": [item.strip() for item in exclude],
+                "max_open_prs": max_open_prs,
+                "max_open_prs_per_role": max_open_prs_per_role,
             }
         )
     result = {"repositories": cleaned}
@@ -458,7 +510,25 @@ def default_state():
         "rotation": {"repo_index": 0, "slice": 0},
         "fingerprints": {},
         "last_failure": None,
+        "last_skip": None,
     }
+
+
+def _normalize_last_skip(skip):
+    if skip is None:
+        return None
+    if not isinstance(skip, dict):
+        raise BotRefusal("state last_skip is invalid")
+    at = skip.get("at", 0)
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or at < 0:
+        raise BotRefusal("state last_skip is invalid")
+    result = {"at": int(at)}
+    for key in ("repo", "role", "reason"):
+        value = skip.get(key, "")
+        if not isinstance(value, str):
+            raise BotRefusal("state last_skip is invalid")
+        result[key] = safe_text(value, 160)
+    return result
 
 
 def _normalize_state(data):
@@ -481,6 +551,8 @@ def _normalize_state(data):
         state["fingerprints"] = fingerprints
     if "last_failure" in data:
         state["last_failure"] = data.get("last_failure")
+    if "last_skip" in data:
+        state["last_skip"] = _normalize_last_skip(data.get("last_skip"))
     return state
 
 
@@ -554,6 +626,17 @@ def select_repo_slice(site, state):
     return repos[repo_index], slice_index
 
 
+def advance_rotation_repo(site, state):
+    repos = site["repositories"]
+    if not repos:
+        raise BotRefusal("site repositories must be non-empty")
+    rotation = state.setdefault("rotation", {"repo_index": 0, "slice": 0})
+    repo_index = int(rotation.get("repo_index", 0)) % len(repos)
+    rotation["repo_index"] = (repo_index + 1) % len(repos)
+    rotation["slice"] = 0
+    return rotation
+
+
 def advance_rotation(site, state, slice_count):
     repos = site["repositories"]
     rotation = state.setdefault("rotation", {"repo_index": 0, "slice": 0})
@@ -565,6 +648,19 @@ def advance_rotation(site, state, slice_count):
     else:
         rotation["slice"] = slice_index + 1
     return rotation
+
+
+def record_skip(state, repo, role, reason, now=None):
+    validate_repo(repo)
+    validate_role(role)
+    skip = {
+        "at": int(now if now is not None else time.time()),
+        "repo": repo,
+        "role": role,
+        "reason": safe_text(reason, 160),
+    }
+    state["last_skip"] = skip
+    return skip
 
 
 def record_failure(state, repo, role, stage, check_index=None, exit_code=None, now=None):
@@ -614,12 +710,10 @@ def github_request(
         raise BotRefusal("github api returned invalid JSON") from None
 
 
-def open_bot_pr_count(repo, role, token, api_url=DEFAULT_API_URL):
+def open_bot_pr_records(repo, token, api_url=DEFAULT_API_URL):
     validate_repo(repo)
-    validate_role(role)
     assert_installation_token(token)
-    prefix = "bot/" + role + "/"
-    count = 0
+    records = []
     for page in range(1, 11):
         path = (
             "/repos/"
@@ -635,18 +729,113 @@ def open_bot_pr_count(repo, role, token, api_url=DEFAULT_API_URL):
                 continue
             head = pull.get("head") or {}
             ref = head.get("ref") if isinstance(head, dict) else ""
-            if isinstance(ref, str) and ref.startswith(prefix):
-                count += 1
+            if not isinstance(ref, str):
+                ref = ""
+            labels = []
+            raw_labels = pull.get("labels")
+            if isinstance(raw_labels, list):
+                for label in raw_labels:
+                    if isinstance(label, dict):
+                        name = label.get("name")
+                    elif isinstance(label, str):
+                        name = label
+                    else:
+                        name = None
+                    if isinstance(name, str) and name:
+                        labels.append(name)
+            number = pull.get("number")
+            if isinstance(number, bool) or not isinstance(number, int):
+                number = None
+            records.append(
+                {"number": number, "head_ref": ref, "labels": labels}
+            )
         if len(pulls) < 100:
             break
-    return count
+    return records
 
 
-def ensure_pr_cap(repo, role, token, cap=OPEN_PR_CAP, api_url=DEFAULT_API_URL):
-    count = open_bot_pr_count(repo, role, token, api_url=api_url)
-    if count >= cap:
-        raise BotRefusal("open PR cap reached for " + role)
-    return count
+def open_bot_prs(repo, token, api_url=DEFAULT_API_URL):
+    return open_bot_pr_records(repo, token, api_url=api_url)
+
+
+def _role_pr_matches(record, role):
+    if PR_BOT_ROLE_LABEL_PREFIX + role in record.get("labels", ()):
+        return True
+    ref = record.get("head_ref", "")
+    return isinstance(ref, str) and ref.startswith("bot/" + role + "/")
+
+
+def _repo_pr_matches(record):
+    if PR_BOT_LABEL in record.get("labels", ()):
+        return True
+    ref = record.get("head_ref", "")
+    if not isinstance(ref, str):
+        return False
+    match = BRANCH_RE.match(ref)
+    return bool(match and match.group(1) in ROLES)
+
+
+def open_bot_pr_count(repo, role, token, api_url=DEFAULT_API_URL):
+    validate_role(role)
+    records = open_bot_pr_records(repo, token, api_url=api_url)
+    return sum(1 for record in records if _role_pr_matches(record, role))
+
+
+def check_pr_caps(
+    repo,
+    role,
+    token,
+    repo_cap=OPEN_PR_CAP_PER_REPO,
+    role_cap=OPEN_PR_CAP_PER_ROLE,
+    api_url=DEFAULT_API_URL,
+):
+    validate_repo(repo)
+    validate_role(role)
+    for name, cap in (("repo_cap", repo_cap), ("role_cap", role_cap)):
+        if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
+            raise BotRefusal(name + " must be a positive integer")
+    records = open_bot_pr_records(repo, token, api_url=api_url)
+    role_open = sum(1 for record in records if _role_pr_matches(record, role))
+    repo_open = sum(1 for record in records if _repo_pr_matches(record))
+    reason = ""
+    if repo_open >= repo_cap:
+        reason = "repo-cap"
+    elif role_open >= role_cap:
+        reason = "role-cap"
+    return {
+        "ok": not reason,
+        "reason": reason,
+        "repo_open": repo_open,
+        "role_open": role_open,
+    }
+
+
+def ensure_pr_cap(
+    repo,
+    role,
+    token,
+    cap=None,
+    repo_cap=None,
+    role_cap=None,
+    api_url=DEFAULT_API_URL,
+):
+    effective_repo = OPEN_PR_CAP_PER_REPO if repo_cap is None else repo_cap
+    effective_role = OPEN_PR_CAP_PER_ROLE if role_cap is None else role_cap
+    if cap is not None:
+        effective_role = cap
+    result = check_pr_caps(
+        repo,
+        role,
+        token,
+        repo_cap=effective_repo,
+        role_cap=effective_role,
+        api_url=api_url,
+    )
+    if not result["ok"]:
+        if result["reason"] == "role-cap":
+            raise BotRefusal("open PR cap reached for " + role)
+        raise BotRefusal("repository open PR cap reached")
+    return result["role_open"]
 
 
 def assert_branch_protection(repo, branch, token, api_url=DEFAULT_API_URL):

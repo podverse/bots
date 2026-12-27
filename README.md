@@ -70,9 +70,12 @@ other org-wide repositories route to the **Podverse bots** space.
 
 These bots open ready-for-review PRs only when the deterministic verification gate
 passes, open deduped issues when an operator decision is unclear, and keep
-sensitive security findings private in `private-findings.md`. They cap at three
-open PRs per role per repository, use one private Podverse organization GitHub App
-shared by both Element spaces with short-lived installation tokens, and never merge.
+sensitive security findings private in `private-findings.md`. They label every bot
+PR with `pr-bot` and `pr-bot:<role>`, cap at three open bot PRs per repository
+across all roles and three per role (site-configurable), skip quietly before
+cloning or calling the model at either cap, use one private Podverse organization
+GitHub App shared by both Element spaces with short-lived installation tokens, and
+never merge.
 
 Each app space has a General room, created with the space. Security notices for that app, and setup problems broader than one job, go there. An error while a job is doing that job stays in that job's room. [Notices](docs/notices.md).
 
