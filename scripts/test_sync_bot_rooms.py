@@ -93,6 +93,24 @@ class BotRoomTests(unittest.TestCase):
         }
         return state, avatar
 
+    def test_space_title_and_avatar_update_only_changed_fields(self):
+        avatar = b"space-avatar"
+        state = {
+            SPACE_ID: [
+                {"type": "m.room.name", "state_key": "", "content": {"name": "Metaboost bots"}},
+                {"type": "m.room.avatar", "state_key": "", "content": {"url": "mxc://example.org/space"}},
+            ]
+        }
+        matrix = FakeMatrix(state, avatar)
+        spec = {"title": "MetaBoost bots", "avatar": "metaboost-bots.jpg"}
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "metaboost-bots.jpg").write_bytes(avatar)
+            changes = rooms.reconcile_space(matrix, "personal", SPACE_ID, spec, Path(tmp), False)
+        self.assertEqual(changes, ["title"])
+        writes = [urllib.parse.unquote(call[1]) for call in matrix.calls if call[0] in {"PUT", "POST"}]
+        self.assertEqual(len(writes), 1)
+        self.assertTrue(writes[0].endswith("/state/m.room.name/"))
+
     def test_matching_room_has_no_changes(self):
         state, avatar = self._room()
         matrix = FakeMatrix(state, avatar)
