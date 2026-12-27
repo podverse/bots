@@ -27,30 +27,6 @@
       "exclude_paths": []
     },
     {
-      "repo": "v4v-io/metaboost-registry",
-      "space": "metaboost",
-      "default_branch": "main",
-      "public": true,
-      "checks": [
-        "<v4v-io metaboost-registry lint command>",
-        "<v4v-io metaboost-registry type-check command>",
-        "<v4v-io metaboost-registry targeted unit test command>"
-      ],
-      "exclude_paths": []
-    },
-    {
-      "repo": "v4v-io/metaboost.cc",
-      "space": "metaboost",
-      "default_branch": "main",
-      "public": true,
-      "checks": [
-        "<metaboost.cc lint command>",
-        "<metaboost.cc type-check command>",
-        "<metaboost.cc targeted unit test command>"
-      ],
-      "exclude_paths": []
-    },
-    {
       "repo": "podverse/podverse",
       "space": "podverse",
       "default_branch": "develop",
@@ -127,17 +103,6 @@
       "public": true,
       "checks": [
         "<pv-nixos-flake validation command>"
-      ],
-      "exclude_paths": []
-    },
-    {
-      "repo": "v4v-io/v4v.io",
-      "space": "podverse",
-      "default_branch": "main",
-      "public": true,
-      "checks": [
-        "<v4v.io lint command>",
-        "<v4v.io build/validation command>"
       ],
       "exclude_paths": []
     }

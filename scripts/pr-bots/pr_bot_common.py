@@ -24,6 +24,7 @@ from pathlib import Path
 
 MODEL = "opencode-go/deepseek-v4.1-flash"
 MODEL_LABEL = "DeepSeek V4.1 Flash 1214"
+APP_PROFILE = "podverse-pr-bot"
 OPEN_PR_CAP = 3
 DEFAULT_API_URL = "https://api.github.com"
 DEFAULT_SLICE_SIZE = 25
@@ -53,7 +54,6 @@ SPACES = {
     "podverse": {
         "title": "Podverse bots",
         "profile_prefix": "podverse-",
-        "app_profile": "podverse-pr-bot",
         "repos": (
             "podverse/podverse",
             "podverse/org-shared",
@@ -62,18 +62,14 @@ SPACES = {
             "podverse/renovate-config",
             "podverse/k.podcastdj.com",
             "podverse/pv-nixos-flake",
-            "v4v-io/v4v.io",
         ),
     },
     "metaboost": {
         "title": "MetaBoost bots",
         "profile_prefix": "metaboost-",
-        "app_profile": "metaboost-pr-bot",
         "repos": (
             "podverse/metaboost",
             "podverse/metaboost-registry",
-            "v4v-io/metaboost-registry",
-            "v4v-io/metaboost.cc",
         ),
     },
 }
@@ -774,7 +770,7 @@ def load_app_credentials(
 ):
     validate_space(space)
     values = os.environ if env is None else env
-    upper = space.upper()
+    upper = APP_PROFILE.replace("-pr-bot", "").replace("-", "_").upper()
     id_keys = ("PR_BOT_APP_ID", upper + "_PR_BOT_APP_ID")
     install_keys = ("PR_BOT_INSTALLATION_ID", upper + "_PR_BOT_INSTALLATION_ID")
     key_keys = ("PR_BOT_APP_PRIVATE_KEY", upper + "_PR_BOT_APP_PRIVATE_KEY")
@@ -791,15 +787,14 @@ def load_app_credentials(
         reader = openbao_reader
         if reader is None:
             reader = lambda p, k: openbao_get(p, k)  # noqa: E731
-        app_profile = SPACES[space]["app_profile"]
         try:
-            env_text = reader(openbao_path, app_profile + "_env")
+            env_text = reader(openbao_path, APP_PROFILE + "_env")
             parsed = _parse_env_text(env_text)
             app_id = app_id or _env_first(parsed, id_keys)
             installation_id = installation_id or _env_first(parsed, install_keys)
             private_key = private_key or _env_first(parsed, key_keys)
             if not private_key and not key_file:
-                private_key = reader(openbao_path, app_profile + "_github_app_pem")
+                private_key = reader(openbao_path, APP_PROFILE + "_github_app_pem")
         except BotRefusal:
             raise
 
