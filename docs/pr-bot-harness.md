@@ -39,10 +39,11 @@ entry's `space` field:
   `podverse/metaboost-registry`.
 - **Podverse bots** space (`podverse-*` profiles): `podverse/podverse`,
   `podverse/org-shared`, `podverse/bots`, `podverse/partytime`,
-  `podverse/renovate-config`. Repositories without server-side branch protection
-  are not enrolled; private GitHub Free organization repositories cannot have
-  branch rulesets and stay excluded until the organization plan or repository
-  visibility changes.
+  `podverse/renovate-config`, `podverse/k.podcastdj.com`, and
+  `podverse/pv-nixos-flake`. Every repository still needs server-side branch
+  protection before any PR output; private GitHub Free repositories cannot have
+  rulesets and fail the runtime protection check until the organization plan or
+  repository visibility changes.
 
 An error or result while a job runs stays in that role's room. Security notices
 for an app and setup problems broader than one job go to that app's **General**
@@ -62,13 +63,13 @@ Each repository entry requires:
 | `repo` | `owner/name` in the organization inventory |
 | `space` | `podverse` or `metaboost`; validated against the routing list |
 | `default_branch` | Branch the bot clones and targets for PRs |
-| `public` | Must be `true`; private repositories are refused until server-side branch protection is available |
+| `public` | Boolean public/private flag; private repositories still require verified server-side branch protection |
 | `checks` | Non-empty ordered list of deterministic verification commands |
 | `exclude_paths` | Optional extra path patterns this repo forbids |
 
 `model` must be `opencode-go/deepseek-v4.1-flash` when present. A missing check
-list, duplicate repo, invalid branch, a repo outside the inventory, a repo
-routed to the wrong space, or a `public: false` repo is refused.
+list, duplicate repo, invalid branch, a repo outside the inventory, or a repo
+routed to the wrong space is refused.
 
 ## Isolation and path guardrails
 
@@ -164,9 +165,14 @@ branch and the default branch with `deletion`, `non_fast_forward`, and
 `pull_request` requiring at least one approving review, and confirm the PR-bot
 App is not a bypass actor. A GitHub App with Contents and Pull requests write
 cannot be limited to branch prefixes by permission alone; without rulesets the
-App could push to the protected branch or merge its own PR. Do not enroll
-private GitHub Free repositories, which cannot have rulesets or classic branch
-protection; remove the App installation and site entry for any such repo.
+App could push to the protected branch or merge its own PR. Before every push
+and PR, the harness calls GitHub's branch-rules endpoint for the base branch and
+refuses if `deletion`, `non_fast_forward`, or `pull_request` is missing, if no
+approving review is required, or if the ruleset reports the App can bypass it.
+Private GitHub Free repositories cannot have rulesets or classic branch
+protection; keep them enrolled only after the organization plan allows
+rulesets (or the repository becomes public and protected), until then their PR
+output fails closed.
 
 Credentials stay on the operator's computer and in OpenBao under the
 operator-configured path (for example `secret/bots/<runner>`):
@@ -209,9 +215,8 @@ Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
 
 1. Create the single private **Podverse PR-bot** GitHub App under the `podverse`
    organization with the permissions above, set **Only on this account**, and
-   install it only on the protected `podverse/*` inventory repositories; never
-   install it on private GitHub Free repositories without server-side branch
-   protection.
+   install it on the `podverse/*` inventory repositories after their branch
+   rulesets are verified.
 2. Credential loading from OpenBao is required. Store its env/key in OpenBao
    under the operator-configured path (default `secret/bots/runner`) under the
    two keys above; verify `bao status` and that profiles load credential names

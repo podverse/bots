@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -61,6 +62,8 @@ SPACES = {
             "podverse/bots",
             "podverse/partytime",
             "podverse/renovate-config",
+            "podverse/k.podcastdj.com",
+            "podverse/pv-nixos-flake",
         ),
     },
     "metaboost": {
@@ -398,11 +401,6 @@ def validate_site(data):
         public = raw.get("public")
         if not isinstance(public, bool):
             raise BotRefusal("public flag must be boolean for " + repo)
-        if not public:
-            raise BotRefusal(
-                "private repository is not eligible for PR-bot enrollment without server-side branch protection: "
-                + repo
-            )
         checks = raw.get("checks")
         if (
             not isinstance(checks, list)
@@ -649,6 +647,89 @@ def ensure_pr_cap(repo, role, token, cap=OPEN_PR_CAP, api_url=DEFAULT_API_URL):
     if count >= cap:
         raise BotRefusal("open PR cap reached for " + role)
     return count
+
+
+def assert_branch_protection(repo, branch, token, api_url=DEFAULT_API_URL):
+    validate_repo(repo)
+    if (
+        not isinstance(branch, str)
+        or not BRANCH_NAME_RE.match(branch)
+        or branch.startswith("bot/")
+    ):
+        raise BotRefusal("invalid protected branch")
+    assert_installation_token(token)
+    quoted_branch = urllib.parse.quote(branch, safe="")
+    try:
+        rules = github_request(
+            "GET",
+            "/repos/" + repo + "/rules/branches/" + quoted_branch,
+            token=token,
+            api_url=api_url,
+        )
+    except BotRefusal:
+        raise BotRefusal(
+            "required branch protection is unavailable for " + repo + "/" + branch
+        ) from None
+    if not isinstance(rules, list):
+        raise BotRefusal("github api returned invalid branch rules")
+    by_type = {}
+    ruleset_ids = set()
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        rule_type = rule.get("type")
+        if isinstance(rule_type, str):
+            by_type.setdefault(rule_type, []).append(rule)
+        ruleset_id = rule.get("ruleset_id")
+        if isinstance(ruleset_id, int) and not isinstance(ruleset_id, bool):
+            ruleset_ids.add(ruleset_id)
+    for required in ("deletion", "non_fast_forward", "pull_request"):
+        if required not in by_type:
+            raise BotRefusal(
+                "repository branch protection is missing "
+                + required
+                + " for "
+                + repo
+                + "/"
+                + branch
+            )
+    approvals = 0
+    for rule in by_type["pull_request"]:
+        parameters = rule.get("parameters")
+        count = parameters.get("required_approving_review_count") if isinstance(parameters, dict) else None
+        if isinstance(count, int) and not isinstance(count, bool) and count > approvals:
+            approvals = count
+    if approvals < 1:
+        raise BotRefusal(
+            "repository branch protection requires no approving review for "
+            + repo
+            + "/"
+            + branch
+        )
+    if not ruleset_ids:
+        raise BotRefusal(
+            "repository branch protection ruleset is unknown for " + repo + "/" + branch
+        )
+    for ruleset_id in sorted(ruleset_ids):
+        try:
+            detail = github_request(
+                "GET",
+                "/repos/" + repo + "/rulesets/" + str(ruleset_id),
+                token=token,
+                api_url=api_url,
+            )
+        except BotRefusal:
+            raise BotRefusal(
+                "cannot verify branch protection bypass for " + repo + "/" + branch
+            ) from None
+        if not isinstance(detail, dict) or detail.get("current_user_can_bypass") != "never":
+            raise BotRefusal(
+                "repository branch protection is bypassable by the PR-bot App for "
+                + repo
+                + "/"
+                + branch
+            )
+    return True
 
 
 def validate_bot_branch(branch, role=None):
