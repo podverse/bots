@@ -1,0 +1,74 @@
+{
+  "spaces": {
+    "metaboost": {
+      "title": "MetaBoost bots",
+      "route": "metaboost-general",
+      "avatar": "metaboost-bots.jpg"
+    }
+  },
+  "rooms": [
+    {
+      "space": "metaboost",
+      "profile": "metaboost-general",
+      "title": "General",
+      "topic": "MetaBoost bots setup, security notices, and broad problems. This room does not run a job.",
+      "avatar": "metaboost-general.jpg"
+    },
+    {
+      "space": "metaboost",
+      "profile": "metaboost-triage",
+      "title": "Alpha - Triage",
+      "topic": "MetaBoost alpha alert triage. Firing alerts land here; errors while handling an alert stay here. Alpha only.",
+      "avatar": "metaboost-triage.jpg"
+    },
+    {
+      "space": "metaboost",
+      "profile": "metaboost-code-cleaner",
+      "title": "Code Cleaner",
+      "topic": "Passive PR-authoring code-cleaner bot. Cleanup, readability, and DRY PRs or issues for MetaBoost repositories.",
+      "avatar": "metaboost-code-cleaner.jpg"
+    },
+    {
+      "space": "metaboost",
+      "profile": "metaboost-security-scanner",
+      "title": "Security Scanner",
+      "topic": "Passive PR-authoring security-scanner bot. Safe hardening PRs, security issues, and private escalations for MetaBoost repositories.",
+      "avatar": "metaboost-security-scanner.jpg"
+    },
+    {
+      "space": "metaboost",
+      "profile": "metaboost-guidance-auditor",
+      "title": "Guidance Auditor",
+      "topic": "Passive PR-authoring guidance-auditor bot. Guidance trims, stale-reference fixes, and contradiction issues for MetaBoost repositories.",
+      "avatar": "metaboost-guidance-auditor.jpg"
+    },
+    {
+      "space": "metaboost",
+      "profile": "metaboost-docs-sync",
+      "title": "Docs Sync",
+      "topic": "Passive PR-authoring docs-sync bot. Documentation and contract parity PRs or issues for MetaBoost repositories.",
+      "avatar": "metaboost-docs-sync.jpg"
+    },
+    {
+      "space": "metaboost",
+      "profile": "metaboost-ci-optimizer",
+      "title": "CI Optimizer",
+      "topic": "Passive PR-authoring ci-optimizer bot. CI and test efficiency PRs or issues for MetaBoost repositories.",
+      "avatar": "metaboost-ci-optimizer.jpg"
+    },
+    {
+      "space": "metaboost",
+      "profile": "metaboost-dep-hygiene",
+      "title": "Dep Hygiene",
+      "topic": "Passive PR-authoring dep-hygiene bot. Dependency hygiene and org-shared sync PRs or issues for MetaBoost repositories.",
+      "avatar": "metaboost-dep-hygiene.jpg"
+    },
+    {
+      "space": "metaboost",
+      "profile": "metaboost-test-gaps",
+      "title": "Test Gaps",
+      "topic": "Passive PR-authoring test-gaps bot. Test-only coverage PRs or issues for MetaBoost repositories.",
+      "avatar": "metaboost-test-gaps.jpg"
+    }
+  ]
+}

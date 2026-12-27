@@ -8,8 +8,8 @@ import unittest
 import urllib.parse
 from pathlib import Path
 
-SCRIPT = Path(__file__).with_name("sync-bot-rooms.py")
-SPEC = importlib.util.spec_from_file_location("sync_bot_rooms", SCRIPT)
+SCRIPT = Path(__file__).with_name("room_sync.py")
+SPEC = importlib.util.spec_from_file_location("room_sync", SCRIPT)
 rooms = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rooms)
 
@@ -37,16 +37,34 @@ class FakeMatrix:
 
 
 class BotRoomTests(unittest.TestCase):
-    def test_manifest_is_valid(self):
-        manifest = rooms.load_manifest(Path(__file__).resolve().parents[1] / "docs" / "bot-rooms.json")
-        self.assertEqual(set(manifest["spaces"]), {"podverse", "metaboost"})
-        self.assertEqual(len(manifest["rooms"]), 20)
-        self.assertEqual(len({room["profile"] for room in manifest["rooms"]}), 20)
+    def test_manifests_are_split_and_valid(self):
+        root = Path(__file__).resolve().parents[1] / "docs" / "bot-rooms"
         assets = rooms.DEFAULT_ASSETS
-        self.assertTrue((assets / "podverse-bots.jpg").is_file())
-        self.assertTrue((assets / "metaboost-bots.jpg").is_file())
-        for room in manifest["rooms"]:
-            self.assertTrue((assets / room["avatar"]).is_file(), room["avatar"])
+        counts = {}
+        for space in ("podverse", "metaboost"):
+            manifest = rooms.load_manifest(root / f"{space}.json")
+            self.assertEqual(set(manifest["spaces"]), {space})
+            counts[space] = len(manifest["rooms"])
+            self.assertTrue((assets / manifest["spaces"][space]["avatar"]).is_file())
+            for room in manifest["rooms"]:
+                self.assertTrue((assets / room["avatar"]).is_file(), room["avatar"])
+        self.assertEqual(counts, {"podverse": 11, "metaboost": 9})
+
+    def test_select_rooms_filters_by_profile_or_title(self):
+        manifest = rooms.load_manifest(
+            Path(__file__).resolve().parents[1] / "docs" / "bot-rooms" / "metaboost.json"
+        )
+        self.assertEqual(len(rooms.select_rooms(manifest["rooms"], [])), 9)
+        self.assertEqual(
+            [room["profile"] for room in rooms.select_rooms(manifest["rooms"], ["Docs Sync"])],
+            ["metaboost-docs-sync"],
+        )
+        self.assertEqual(
+            [room["profile"] for room in rooms.select_rooms(manifest["rooms"], ["metaboost-ci-optimizer,metaboost-test-gaps"])],
+            ["metaboost-ci-optimizer", "metaboost-test-gaps"],
+        )
+        with self.assertRaises(RuntimeError):
+            rooms.select_rooms(manifest["rooms"], ["does-not-exist"])
 
     def test_upsert_routes_adds_and_updates_without_touching_other_lines(self):
         with tempfile.TemporaryDirectory() as tmp:

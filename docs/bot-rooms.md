@@ -1,22 +1,36 @@
 # Bot room setup
 
-[docs/bot-rooms.json](bot-rooms.json) is the source of truth for the Element
-spaces and rooms in the Podverse and MetaBoost bot spaces. It lists each space's
-title, avatar, and route room, and each room's space, profile/route, title,
-description (room topic), and avatar filename.
+The source of truth is split by Element space:
 
-Run the reconciler on the operator's computer:
+- **Podverse bots:** [docs/bot-rooms/podverse.json](bot-rooms/podverse.json)
+  and [scripts/sync-podverse-rooms.py](../scripts/sync-podverse-rooms.py)
+- **MetaBoost bots:** [docs/bot-rooms/metaboost.json](bot-rooms/metaboost.json)
+  and [scripts/sync-metaboost-rooms.py](../scripts/sync-metaboost-rooms.py)
+
+Each manifest lists the space's title, avatar, and route room, plus each room's
+profile/route, title, description (room topic), and avatar filename.
+
+Run one space reconciler on the operator's computer:
 
 ```bash
-python3 scripts/sync-bot-rooms.py --assets-dir /path/to/room-assets
+python3 scripts/sync-podverse-rooms.py
+python3 scripts/sync-metaboost-rooms.py
 ```
 
-Avatar files live in [docs/room-avatars](room-avatars/); `--assets-dir` defaults
-there and can be overridden with a run-time path. `--hermes-home` defaults to
-`~/.hermes` and reads the local Hermes Matrix login and `profile_routes` from
-there. The script prompts hidden for the operator's personal Matrix access token;
-never pass a token on the command line or write it to a file. Use `--dry-run` to
-report planned changes without changing Element or config.
+Useful options:
+
+- `--dry-run` reports planned changes without changing Element or config.
+- `--room PROFILE_OR_TITLE` limits the run to one or more rooms. Repeat the flag
+  or pass comma-separated values, for example `--room metaboost-docs-sync` or
+  `--room "Docs Sync"`. With no `--room`, the whole space manifest is processed.
+  A targeted run skips reconciling the space itself and checks only the selected
+  rooms.
+- `--assets-dir` defaults to [docs/room-avatars](room-avatars/).
+- `--hermes-home` defaults to `~/.hermes` and supplies the local Hermes Matrix
+  login and `profile_routes`.
+
+The script prompts hidden for the operator's personal Matrix access token; never
+pass a token on the command line or write it to a file.
 
 Behavior:
 
@@ -26,9 +40,14 @@ Behavior:
   that differ from the manifest are updated: space/room title, topic/description,
   avatar, space membership, Hermes membership, or the profile route.
 - Matching spaces and rooms with matching fields are left untouched, including
-  their avatar.
+  their avatar. Unchanged rooms only perform read requests (state and avatar
+  comparison); no room creation or state writes occur for them.
 - Rooms are never deleted. The script does not call any Matrix delete or leave
   endpoint.
+- On a Matrix `429` rate limit, the script reports the server's `Retry-After`
+  wait (seconds, falling back to `retry_after_ms`) and stops without automatic
+  retries. Wait for that time and rerun, or use `--room` to process one room at a
+  time.
 - Personal-bot rooms are outside this repository and have a separate setup.
 
 Avatar files use the room's space ground color and one gold line icon per job.
