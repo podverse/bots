@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Create or update the Podverse and MetaBoost Element bot rooms.
+"""Shared reconciler for one Element bot space's rooms.
 
-The source of truth is docs/bot-rooms.json. The script creates missing rooms,
-updates only fields that differ (title, description/topic, avatar, space
-membership, Hermes membership, and profile routes), and never deletes rooms.
-Private inputs (personal Matrix access token, local routes, optional asset
-directory) are supplied at run time and are never written to this repository.
+Each space has a small entry script and source-of-truth manifest. The reconciler
+creates missing rooms or selected rooms, updates only fields that differ (title,
+description/topic, avatar, space membership, Hermes membership, and profile
+routes), and never deletes rooms. On Matrix rate limiting it reports the
+server-requested wait and stops instead of retrying in a loop.
 """
 
 from __future__ import annotations
@@ -26,8 +26,13 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-DEFAULT_MANIFEST = Path(__file__).resolve().parents[1] / "docs" / "bot-rooms.json"
 DEFAULT_ASSETS = Path(__file__).resolve().parents[1] / "docs" / "room-avatars"
+
+
+class RateLimitError(RuntimeError):
+    def __init__(self, message, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 def read_env(path):
@@ -157,6 +162,30 @@ def load_manifest(path):
     return data
 
 
+def select_rooms(manifest_rooms, requested):
+    if not requested:
+        return list(manifest_rooms)
+    names = []
+    for item in requested:
+        for part in str(item).split(","):
+            part = part.strip()
+            if part:
+                names.append(part.casefold())
+    if not names:
+        return list(manifest_rooms)
+    selected = []
+    matched = set()
+    for room in manifest_rooms:
+        candidates = {room["profile"].casefold(), room["title"].casefold()}
+        if candidates & set(names):
+            selected.append(room)
+            matched |= candidates & set(names)
+    missing = [name for name in names if name not in matched]
+    if missing:
+        raise RuntimeError("unknown room: " + ", ".join(sorted(set(missing))))
+    return selected
+
+
 class Matrix:
     def __init__(self, homeserver):
         self.homeserver = homeserver.rstrip("/")
@@ -197,30 +226,35 @@ class Matrix:
             except urllib.error.HTTPError as exc:
                 detail = ""
                 retry_after = None
+                header_retry = exc.headers.get("Retry-After") if exc.headers else None
+                if header_retry:
+                    try:
+                        retry_after = float(header_retry)
+                    except ValueError:
+                        retry_after = None
                 try:
                     parsed = json.loads(exc.read().decode("utf-8", errors="replace"))
                     detail = parsed.get("error", "") or parsed.get("errcode", "")
-                    retry_after = parsed.get("retry_after_ms")
+                    if retry_after is None:
+                        body_retry = parsed.get("retry_after_ms")
+                        if isinstance(body_retry, (int, float)) and body_retry > 0:
+                            retry_after = body_retry / 1000.0
                 except Exception:
                     pass
-                if exc.code == 429 and attempts < 8:
-                    wait = 5.0
-                    if isinstance(retry_after, (int, float)) and retry_after > 0:
-                        wait = min(60.0, retry_after / 1000.0)
-                    else:
-                        wait = min(30.0, 2.0 ** attempts)
-                    print(
-                        f"Matrix rate limited; waiting {wait:.1f}s before retry",
-                        file=sys.stderr,
-                        flush=True,
+                if exc.code == 429:
+                    wait_text = (
+                        f"retry after {retry_after:g}s" if retry_after is not None else "wait longer"
                     )
-                    time.sleep(wait)
-                    continue
+                    raise RateLimitError(
+                        f"Matrix rate limited ({wait_text}); no automatic retry",
+                        retry_after=retry_after,
+                    ) from None
                 if exc.code in {500, 502, 503, 504} and attempts < 3 and method in {"GET", "PUT"}:
                     time.sleep(2.0 * attempts)
                     continue
+                safe_path = re.sub(r"/rooms/[^/]+", "/rooms/<id>", path.split("?")[0])
                 raise RuntimeError(
-                    f"Matrix {method} {path.split('?')[0]} failed ({exc.code}) {detail}".strip()
+                    f"Matrix {method} {safe_path} failed ({exc.code}) {detail}".strip()
                 ) from None
             except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
                 if attempts < 3 and method in {"GET", "PUT"}:
@@ -505,15 +539,23 @@ def reconcile_room(matrix, personal_token, bot_token, bot_mxid, space_id, domain
     return room_id, changes, created
 
 
-def main():
+def main(default_manifest, argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
+    parser.add_argument("--manifest", default=str(default_manifest))
     parser.add_argument("--assets-dir", default=str(DEFAULT_ASSETS), help="directory containing manifest avatar files")
     parser.add_argument("--hermes-home", default=str(Path.home() / ".hermes"))
     parser.add_argument("--dry-run", action="store_true", help="report planned changes without changing Matrix or config")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--room",
+        action="append",
+        metavar="PROFILE_OR_TITLE",
+        help="only process this room (repeatable; comma-separated values accepted)",
+    )
+    args = parser.parse_args(argv)
 
     manifest = load_manifest(args.manifest)
+    selected_rooms = select_rooms(manifest["rooms"], args.room)
+    targeted = bool(args.room)
     assets_dir = Path(args.assets_dir).expanduser()
     if not assets_dir.is_dir():
         raise RuntimeError("assets directory not found")
@@ -521,7 +563,7 @@ def main():
         avatar = assets_dir / spec["avatar"]
         if not avatar.is_file():
             raise RuntimeError("missing space avatar: " + str(avatar))
-    for room in manifest["rooms"]:
+    for room in selected_rooms:
         avatar = assets_dir / room["avatar"]
         if not avatar.is_file():
             raise RuntimeError("missing avatar: " + str(avatar))
@@ -561,15 +603,16 @@ def main():
         create = find_event(state, "m.room.create")
         if (create or {}).get("content", {}).get("type") != "m.space":
             raise RuntimeError(f"route {spec['route']} is not in a space")
-        changes = reconcile_space(matrix, token, space_id, spec, assets_dir, args.dry_run)
-        if changes:
-            print(
-                f"space {spec['title']}: "
-                + ("would update" if args.dry_run else "updated")
-                + f": {', '.join(changes)}"
-            )
-        else:
-            print(f"space {spec['title']}: unchanged")
+        if not targeted:
+            changes = reconcile_space(matrix, token, space_id, spec, assets_dir, args.dry_run)
+            if changes:
+                print(
+                    f"space {spec['title']}: "
+                    + ("would update" if args.dry_run else "updated")
+                    + f": {', '.join(changes)}"
+                )
+            else:
+                print(f"space {spec['title']}: unchanged")
         space_ids[key] = space_id
         domains[key] = space_id.split(":", 1)[1] if ":" in space_id else "matrix.org"
 
@@ -580,7 +623,7 @@ def main():
     added_routes = 0
     updated_routes = 0
     try:
-        for room in manifest["rooms"]:
+        for room in selected_rooms:
             space_id = space_ids[room["space"]]
             route = by_name.get(room["profile"])
             room_id = route.get("chat_id") if route else None
@@ -640,9 +683,17 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
+def run_cli(default_manifest):
     try:
-        sys.exit(main())
+        return main(default_manifest)
+    except RateLimitError as exc:
+        print("RATE LIMITED: " + str(exc), file=sys.stderr)
+        print("Stop and rerun after the wait above; no automatic retry was attempted.", file=sys.stderr)
+        return 2
     except RuntimeError as exc:
         print("ERROR: " + str(exc), file=sys.stderr)
-        sys.exit(2)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit("Use sync-podverse-rooms.py or sync-metaboost-rooms.py.")
