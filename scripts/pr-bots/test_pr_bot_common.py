@@ -117,6 +117,9 @@ class GuardrailAndRedactionTest(unittest.TestCase):
         self.assertFalse(common.path_allowed("db/migrations/001.sql", "code-cleaner"))
         self.assertFalse(common.path_allowed("package-lock.json", "code-cleaner"))
         self.assertTrue(common.path_allowed("package-lock.json", "dep-hygiene"))
+        self.assertTrue(common.path_allowed(".env.example", "docs-sync"))
+        self.assertFalse(common.path_allowed(".env.example", "code-cleaner"))
+        self.assertFalse(common.path_allowed(".env", "docs-sync"))
         self.assertTrue(common.path_allowed("apps/web/src/file.ts", "code-cleaner"))
         self.assertFalse(common.path_allowed("../escape.ts", "code-cleaner"))
         self.assertFalse(
