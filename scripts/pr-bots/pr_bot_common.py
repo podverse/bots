@@ -27,6 +27,7 @@ MODEL_LABEL = "DeepSeek V4.1 Flash 1214"
 APP_PROFILE = "podverse-pr-bot"
 OPEN_PR_CAP = 3
 DEFAULT_API_URL = "https://api.github.com"
+DEFAULT_OPENBAO_PATH = "secret/bots/runner"
 DEFAULT_SLICE_SIZE = 25
 COOLDOWN_SECONDS = 7 * 24 * 60 * 60
 
@@ -765,10 +766,12 @@ def _env_first(env, keys):
 
 
 def load_app_credentials(
-    space, env=None, openbao_path="secret/bots/air", openbao_reader=None
+    space, env=None, openbao_path=None, openbao_reader=None
 ):
     validate_space(space)
     values = os.environ if env is None else env
+    if not openbao_path:
+        openbao_path = values.get("PR_BOT_OPENBAO_PATH") or DEFAULT_OPENBAO_PATH
     upper = APP_PROFILE.replace("-pr-bot", "").replace("-", "_").upper()
     id_keys = ("PR_BOT_APP_ID", upper + "_PR_BOT_APP_ID")
     install_keys = ("PR_BOT_INSTALLATION_ID", upper + "_PR_BOT_INSTALLATION_ID")

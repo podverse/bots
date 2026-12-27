@@ -90,12 +90,13 @@ values:
   for manual tests only; other token shapes are refused.
 
 For completion, store the profile `.env` contents (including the model key,
-App id, and installation id) and the App private key in the existing Hermes
-Air OpenBao path `secret/bots/air` under the keys `podverse-ci-triage_env` and
-`podverse-ci-triage_github_app_pem`. The existing read-only `hermes-air-read`
-policy covers that path. Load them into the profile without printing values.
-The local key file is transition/fallback only until OpenBao is live,
-available, and functional and the credential path is verified through OpenBao.
+App id, and installation id) and the App private key in the operator-configured
+Hermes OpenBao path (for example `secret/bots/<runner>`) under the keys
+`podverse-ci-triage_env` and `podverse-ci-triage_github_app_pem`. The
+operator-configured read-only policy for that path covers it. Load them into the
+profile without printing values. The local key file is transition/fallback only
+until OpenBao is live, available, and functional and the credential path is
+verified through OpenBao.
 
 ## Digest and decision flow
 
@@ -239,10 +240,11 @@ The room summary may name only the handoff title.
 2. Create the Podverse CI test-triage GitHub App, install it on the product
    repository only, and grant Actions read, Issues read/write, and Metadata
    read. Do not grant contents write.
-3. Store the profile `.env` and private key in `secret/bots/air` under the
-   keys `podverse-ci-triage_env` and `podverse-ci-triage_github_app_pem`;
-   verify `bao status` and that the profile loads the credential names without
-   printing values. Use a local mode-600 key file only during transition.
+3. Store the profile `.env` and private key in the operator-configured OpenBao
+   path (for example `secret/bots/<runner>`) under the keys
+   `podverse-ci-triage_env` and `podverse-ci-triage_github_app_pem`; verify
+   `bao status` and that the profile loads the credential names without printing
+   values. Use a local mode-600 key file only during transition.
 4. Create the Element room **CI - Triage** in the Podverse bots space and the
    Hermes profile `podverse-ci-triage` with its own directory, memory, and
    `.env`. Do not reuse the alert-triage profile or room.

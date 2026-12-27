@@ -258,14 +258,17 @@ def draft_namespace():
     return ""
 
 
+def helper_script(filename, env_name):
+    override = os.environ.get(env_name, "").strip()
+    if override:
+        path = Path(override).expanduser()
+        return path if path.is_file() else None
+    sibling = Path(__file__).resolve().parent / filename
+    return sibling if sibling.is_file() else None
+
+
 def cluster_script():
-    sibling = Path(__file__).resolve().parent / "triage-cluster-check.sh"
-    if sibling.is_file():
-        return sibling
-    checkout = Path.home() / "repos" / "bots" / "hermes-air" / "scripts" / "triage-cluster-check.sh"
-    if checkout.is_file():
-        return checkout
-    return None
+    return helper_script("triage-cluster-check.sh", "TRIAGE_CLUSTER_CHECK_SCRIPT")
 
 
 def cluster_summary(profile):
@@ -460,8 +463,8 @@ def file_would(name, namespace, when, token):
         return ""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,119}", name):
         return ""
-    script = Path.home() / "repos" / "bots" / "hermes-air" / "scripts" / "file-decision.sh"
-    if not script.is_file():
+    script = helper_script("file-decision.sh", "TRIAGE_FILE_DECISION_SCRIPT")
+    if script is None:
         return ""
     priority = token if token in ("high", "medium", "low") else "medium"
     moment = when if when else "unknown"

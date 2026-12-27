@@ -54,9 +54,9 @@ and discards the scratch clone. They publish only through the scripts in
 cap of three open PRs per role per repository, and never merge. Sensitive findings
 stay in local `private-findings.md` and are never public.
 
-Every repository checkout on the Air is read-only for agents. Make changes only on
-the operator's working computer in a sibling worktree and PR; never edit or leave
-dirty any repository checkout on a machine that runs bots. If one is dirty, stop and
+Every repository checkout on a computer that runs bots is read-only for agents.
+Make changes only on the operator's working computer in a sibling worktree and PR;
+never edit or leave dirty any repository checkout on a machine that runs bots. If one is dirty, stop and
 report it. A Hermes or Matrix chat bot asked for a change does not edit files, run git,
 sync, or publish. It returns a short ready-to-paste prompt for the operator's
 coding-agent session, naming the repo and behavior to change, with no secrets.
