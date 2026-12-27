@@ -202,7 +202,9 @@ Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
    live and verified.
 3. Create the Element spaces and rooms from the mapping table, with each room
    assigned to its own Hermes profile and job directory. Both spaces share the
-   one Podverse PR-bot App credential.
+   one Podverse PR-bot App credential. Use [Bot room setup](bot-rooms.md) and
+   `scripts/sync-bot-rooms.py` to reconcile the Podverse and MetaBoost rooms,
+   descriptions, avatars, spaces, and profile routes. Personal rooms are separate.
 4. Copy the site example outside the repository, fill in real check commands,
    and place state/private findings beside the job directory on the operator
    computer.
