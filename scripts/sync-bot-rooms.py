@@ -25,6 +25,7 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_MANIFEST = Path(__file__).resolve().parents[1] / "docs" / "bot-rooms.json"
+DEFAULT_ASSETS = Path(__file__).resolve().parents[1] / "docs" / "room-avatars"
 
 
 def read_env(path):
@@ -422,7 +423,7 @@ def reconcile_room(matrix, personal_token, bot_token, bot_mxid, space_id, domain
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
-    parser.add_argument("--assets-dir", required=True, help="directory containing manifest avatar files")
+    parser.add_argument("--assets-dir", default=str(DEFAULT_ASSETS), help="directory containing manifest avatar files")
     parser.add_argument("--hermes-home", default=str(Path.home() / ".hermes"))
     parser.add_argument("--dry-run", action="store_true", help="report planned changes without changing Matrix or config")
     args = parser.parse_args()

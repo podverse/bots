@@ -42,6 +42,11 @@ class BotRoomTests(unittest.TestCase):
         self.assertEqual(set(manifest["spaces"]), {"podverse", "metaboost"})
         self.assertEqual(len(manifest["rooms"]), 20)
         self.assertEqual(len({room["profile"] for room in manifest["rooms"]}), 20)
+        assets = rooms.DEFAULT_ASSETS
+        self.assertTrue((assets / "podverse-bots.jpg").is_file())
+        self.assertTrue((assets / "metaboost-bots.jpg").is_file())
+        for room in manifest["rooms"]:
+            self.assertTrue((assets / room["avatar"]).is_file(), room["avatar"])
 
     def test_upsert_routes_adds_and_updates_without_touching_other_lines(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -10,8 +10,8 @@ Run the reconciler on the operator's computer:
 python3 scripts/sync-bot-rooms.py --assets-dir /path/to/room-assets
 ```
 
-`--assets-dir` points at the operator's local room avatar files; it is a run-time
-input and is not stored in this repository. `--hermes-home` defaults to
+Avatar files live in [docs/room-avatars](room-avatars/); `--assets-dir` defaults
+there and can be overridden with a run-time path. `--hermes-home` defaults to
 `~/.hermes` and reads the local Hermes Matrix login and `profile_routes` from
 there. The script prompts hidden for the operator's personal Matrix access token;
 never pass a token on the command line or write it to a file. Use `--dry-run` to
@@ -30,7 +30,10 @@ Behavior:
 - Personal-bot rooms are outside this repository and have a separate setup.
 
 Avatar files use the room's space ground color and one gold line icon per job.
-The script compares avatar bytes with the current room picture before uploading,
+Podverse rooms use a deep indigo ground; MetaBoost rooms use gray. The space
+pictures `podverse-bots.jpg` and `metaboost-bots.jpg` use the same grounds. The
+script compares avatar bytes with the current room picture before uploading,
 so reruns do not change a matching picture. The operator's personal Matrix access
 token is used only in memory for room administration; the bot login from Hermes
-joins the new rooms.
+joins the new rooms. Personal-room pictures are maintained with the separate
+personal setup and are not stored here.
