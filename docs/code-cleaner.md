@@ -10,7 +10,7 @@ that make code easier for a human operator to read and maintain.
 | --- | --- | --- |
 | Hermes profile | `podverse-code-cleaner` | `metaboost-code-cleaner` |
 | Element room | **Code Cleaner** in **Podverse bots** | **Code Cleaner** in **MetaBoost bots** |
-| Model | DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) | Same |
+| Model | DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`), reasoning `low`; [model policy](model-policy.md) | Same |
 | PR cap | Max 3 open PRs per role per repo | Same |
 | PR posture | Ready-for-review PR only; never draft | Same |
 

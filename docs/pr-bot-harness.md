@@ -21,9 +21,16 @@ All passive PR bots use **DeepSeek V4.1 Flash 1214**
 (`opencode-go/deepseek-v4.1-flash`) through Hermes Agent with the explicit
 reasoning level pinned per role in [model-policy.md](model-policy.md), following
 `hermes-one-job`: one Hermes profile, one Element room, and one job directory per
-role and Element space. The model guard fails closed with `SKIP_MODEL` before
-cloning or calling the model when the profile, role selection, live Go catalog,
-or Go usage is refused.
+role and Element space. `docs-sync`, `guidance-auditor`, and `code-cleaner` use
+reasoning `low`; `dep-hygiene`, `ci-optimizer`, `test-gaps`, and
+`security-scanner` use reasoning `high`.
+
+Each run calls the shared model preflight for the active profile and role before
+cloning or calling the model. The guard fails closed with a safe `SKIP_MODEL`
+result (exit 0) and stores only the safe reason in state when the profile, role
+selection, live Go catalog, reasoning support, or Go usage is refused. No
+provider request is made after a refusal, and no credential or header value is
+printed or stored.
 
 | Role | Profile (both spaces) | Element room title | Job directory |
 | --- | --- | --- | --- |
@@ -70,9 +77,12 @@ Each repository entry requires:
 | `checks` | Non-empty ordered list of deterministic verification commands |
 | `exclude_paths` | Optional extra path patterns this repo forbids |
 
-`model` must be `opencode-go/deepseek-v4.1-flash` when present. A missing check
-list, duplicate repo, invalid branch, a repo outside the inventory, or a repo
-routed to the wrong space is refused.
+`model` is optional; when present it must be an approved model from
+[model-policy.md](model-policy.md) such as
+`opencode-go/deepseek-v4.1-flash`. The role's model and reasoning are fixed by
+the policy and passed explicitly to Hermes. A missing check list, duplicate
+repo, invalid branch, a repo outside the inventory, a repo routed to the wrong
+space, or a non-approved model is refused.
 
 ## Isolation and path guardrails
 
@@ -232,10 +242,19 @@ Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
    one Podverse PR-bot App credential. Use [Bot room setup](bot-rooms.md) and the
    per-space `scripts/sync-podverse-rooms.py` / `sync-metaboost-rooms.py` scripts
    to reconcile the Podverse and MetaBoost rooms, descriptions, avatars, spaces,
-   and profile routes. Personal rooms are separate. Disable CLI toolsets on
-   every PR-bot profile so the decision model cannot call tools:
+   and profile routes. Personal rooms are separate. Normalize every PR-bot
+   profile to the current Go endpoint, standard model, and supported reasoning:
+   `model.provider: opencode-go`, `model.default: deepseek-v4.1-flash`,
+   `model.base_url: https://opencode.ai/inference/go/v1`,
+   `agent.reasoning_effort: low`, and empty provider fallbacks. Scheduled jobs
+   override model and reasoning per role. Disable CLI toolsets on every PR-bot
+   profile so the decision model cannot call tools:
    `hermes -p <profile> config set platform_toolsets.cli '[]'`. Verify with
-   `hermes -p <profile> tools list` that every CLI tool is disabled.
+   `hermes -p <profile> tools list` that every CLI tool is disabled. In the
+   OpenCode Go console, turn **Extra Usage / Use balance** off and confirm the
+   active subscription covers the approved models. Verify credential names load
+   without printing values, and run the guard command from
+   [model-policy.md](model-policy.md) for each profile and role.
 4. Copy the site example outside the repository, fill in real check commands,
    and place state/private findings beside the job directory on the operator
    computer.

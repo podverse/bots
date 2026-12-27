@@ -1,6 +1,6 @@
 {
   "model": "opencode-go/deepseek-v4.1-flash",
-  "note": "Example only. Copy this file outside the repository to the operator's computer and replace every check command with that repository's deterministic lint, type-check, targeted unit test, and public-text verification commands.",
+  "note": "Example only. Copy this file outside the repository to the operator's computer and replace every check command with that repository's deterministic lint, type-check, targeted unit test, and public-text verification commands. The optional model field must be an approved model from docs/model-policy.md; per-role model and reasoning are fixed by that policy.",
   "repositories": [
     {
       "repo": "podverse/metaboost",

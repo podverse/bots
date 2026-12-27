@@ -17,7 +17,26 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+
+def _load_model_policy():
+    here = Path(__file__).resolve().parent
+    for candidate in (
+        here,
+        here / "model-policy",
+        here.parent / "scripts" / "model-policy",
+    ):
+        if (candidate / "model_policy.py").is_file():
+            if str(candidate) not in sys.path:
+                sys.path.insert(0, str(candidate))
+            return
+    raise ImportError("model_policy.py is not beside test-triage-sweep.py")
+
+
+_load_model_policy()
+import model_policy  # noqa: E402
+
 PROFILE = "podverse-ci-triage"
+ROLE = "test-triage"
 DEFAULT_BIN = Path.home() / ".hermes" / "jobs" / PROFILE / "bin"
 HERMES = os.environ.get(
     "HERMES_BIN",
@@ -156,7 +175,12 @@ def _extract_model_json(stdout):
     return decisions
 
 
-def _query_model(items, hermes_bin=None):
+def _query_model(items, hermes_bin=None, model=None, reasoning=None, provider=None):
+    if model is None or reasoning is None or provider is None:
+        selected = model_policy.resolve_role_policy(ROLE)
+        model = model or selected["model"]
+        reasoning = reasoning or selected["reasoning"]
+        provider = provider or selected["provider"]
     prompt = PROMPT + "\n".join(
         json.dumps(item, ensure_ascii=False, separators=(",", ":")) for item in items
     ) + "\n"
@@ -174,6 +198,12 @@ def _query_model(items, hermes_bin=None):
                 "-p",
                 PROFILE,
                 "chat",
+                "-m",
+                model,
+                "--provider",
+                provider,
+                "--reasoning",
+                reasoning,
                 "-Q",
                 "--oneshot",
                 "--ignore-rules",
@@ -310,7 +340,17 @@ def run_sweep():
         if limit < 1 or limit > 500:
             raise Refuse("TEST_TRIAGE_MAX_ITEMS must be a positive integer")
         items = items[:limit]
-    decisions = _query_model(items)
+    guard = model_policy.preflight(PROFILE, ROLE)
+    if not isinstance(guard, dict) or not guard.get("ok"):
+        reason = guard.get("reason") if isinstance(guard, dict) else None
+        reason = str(reason)[:80] if reason else "policy-error"
+        raise Refuse("model policy refused: " + reason)
+    decisions = _query_model(
+        items,
+        model=guard.get("model"),
+        reasoning=guard.get("reasoning"),
+        provider=guard.get("provider"),
+    )
     decision_file = _write_decisions(state_file, decisions)
     outputs = []
     outputs.extend(

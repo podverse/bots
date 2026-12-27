@@ -1,10 +1,12 @@
 """Tests for the passive PR-bot runner and verification gate."""
 
 import importlib.util
+import io
 import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -153,7 +155,23 @@ class ContextAndDecisionTest(unittest.TestCase):
         decision = run.query_model("podverse-docs-sync", "prompt text", runner=fake_runner)
         self.assertEqual(decision["action"], "skip")
         self.assertEqual(seen["prompt"], "prompt text")
-        self.assertFalse(Path(seen["args"][seen["args"].index("--query-file") + 1]).exists())
+        args = seen["args"]
+        self.assertEqual(args[args.index("-m") + 1], "opencode-go/deepseek-v4.1-flash")
+        self.assertEqual(args[args.index("--provider") + 1], "opencode-go")
+        self.assertEqual(args[args.index("--reasoning") + 1], "low")
+        self.assertIn("--ignore-rules", args)
+        self.assertIn("--max-turns", args)
+        self.assertIn("--oneshot", args)
+        self.assertFalse(Path(args[args.index("--query-file") + 1]).exists())
+
+        seen.clear()
+        run.query_model(
+            "podverse-security-scanner",
+            "prompt text",
+            runner=fake_runner,
+            role="security-scanner",
+        )
+        self.assertEqual(seen["args"][seen["args"].index("--reasoning") + 1], "high")
         with self.assertRaises(common.BotRefusal):
             run.query_model(
                 "podverse-docs-sync",
@@ -262,10 +280,64 @@ class RunOnceTest(unittest.TestCase):
             root = Path(tmp)
             site = make_site(root)
             state = root / "state.json"
-            result = run.run_once(self._args(root, site, state, dry_run=True))
+            with mock.patch.object(
+                common, "model_preflight", side_effect=AssertionError("no preflight")
+            ):
+                result = run.run_once(self._args(root, site, state, dry_run=True))
         self.assertTrue(result["dry_run"])
         self.assertEqual(result["profile"], "podverse-code-cleaner")
         self.assertFalse(state.exists())
+
+    def test_model_policy_refusal_returns_skip_model_without_clone_or_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            with mock.patch.object(
+                common,
+                "model_preflight",
+                return_value={"ok": False, "reason": "usage-weekly"},
+            ), mock.patch.object(
+                common, "load_app_credentials", side_effect=AssertionError("no credentials")
+            ), mock.patch.object(
+                run, "prepare_scratch_clone", side_effect=AssertionError("no clone")
+            ), mock.patch.object(
+                run, "query_model", side_effect=AssertionError("no model")
+            ):
+                result = run.run_once(self._args(root, site, state))
+            self.assertEqual(result["status"], "SKIP_MODEL")
+            self.assertEqual(result["reason"], "usage-weekly")
+            saved = common.load_state(state)
+            self.assertEqual(saved["last_model_skip"]["reason"], "usage-weekly")
+            self.assertEqual(saved["last_model_skip"]["role"], "code-cleaner")
+            self.assertIsNone(saved["last_failure"])
+
+    def test_model_policy_refusal_main_exits_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            output = io.StringIO()
+            with mock.patch.object(
+                common,
+                "model_preflight",
+                return_value={"ok": False, "reason": "model-banned"},
+            ), redirect_stdout(output):
+                code = run.main(
+                    [
+                        "--site",
+                        str(site),
+                        "--state",
+                        str(state),
+                        "--role",
+                        "code-cleaner",
+                        "--repo",
+                        "podverse/bots",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn("SKIP_MODEL", output.getvalue())
+            self.assertNotIn("secret", output.getvalue().lower())
 
     def test_verification_failure_records_state_and_opens_no_pr(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -280,7 +352,16 @@ class RunOnceTest(unittest.TestCase):
                 "body": "Body",
                 "patch": "diff --git a/src/a.py b/src/a.py\n",
             }
-            with mock.patch.object(common, "load_app_credentials", return_value=object()), \
+            with mock.patch.object(
+                common,
+                "model_preflight",
+                return_value={
+                    "ok": True,
+                    "model": "opencode-go/deepseek-v4.1-flash",
+                    "reasoning": "low",
+                    "provider": "opencode-go",
+                },
+            ), mock.patch.object(common, "load_app_credentials", return_value=object()), \
                 mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
                 mock.patch.object(common, "ensure_pr_cap", return_value=0), \
                 mock.patch.object(run, "load_role_plugin", return_value=role_module), \
@@ -317,7 +398,16 @@ class RunOnceTest(unittest.TestCase):
                 "title": "Broken link",
                 "body": "Options.",
             }
-            with mock.patch.object(common, "load_app_credentials", return_value=object()), \
+            with mock.patch.object(
+                common,
+                "model_preflight",
+                return_value={
+                    "ok": True,
+                    "model": "opencode-go/deepseek-v4.1-flash",
+                    "reasoning": "low",
+                    "provider": "opencode-go",
+                },
+            ), mock.patch.object(common, "load_app_credentials", return_value=object()), \
                 mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
                 mock.patch.object(common, "ensure_pr_cap", return_value=0), \
                 mock.patch.object(run, "load_role_plugin", return_value=role_module), \

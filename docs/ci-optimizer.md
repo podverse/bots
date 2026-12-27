@@ -13,7 +13,7 @@ weakening checks.
 | --- | --- | --- |
 | Hermes profile | `podverse-ci-optimizer` | `metaboost-ci-optimizer` |
 | Element room | **CI Optimizer** in **Podverse bots** | **CI Optimizer** in **MetaBoost bots** |
-| Model | DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) | Same |
+| Model | DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`), reasoning `high`; [model policy](model-policy.md) | Same |
 | PR cap | Max 3 open PRs per role per repo | Same |
 | PR posture | Ready-for-review PR only; never draft | Same |
 

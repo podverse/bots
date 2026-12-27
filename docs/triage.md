@@ -59,10 +59,13 @@ wait, a handoff, and a repeat are not.
 
 The priority classifier is pinned to `opencode-go/hy4-flash` at reasoning
 `none`, the cheapest standard OpenCode Go chat model for one-token
-classification. It does not use profile defaults. Before the call, the shared
-guard in [model-policy.md](model-policy.md) validates the triage profile, the
-live Go catalog, and Go usage. A refusal leaves the token empty so the draft
-path falls back safely with no provider request.
+classification. It does not use profile defaults: the call passes explicit
+`-m opencode-go/hy4-flash`, `--provider opencode-go`, and `--reasoning none`
+flags. Before the call, the shared guard in [model-policy.md](model-policy.md)
+validates the triage profile, the live Go catalog, and Go usage. A refusal
+leaves the token empty so the draft path falls back safely with no provider
+request. `hy4-flash` is approved for this classifier only; any further
+role-model switch requires operator approval and dry-run evidence.
 
 ```bash
 python3 scripts/model-policy/model_policy.py \

@@ -91,6 +91,73 @@ class SweepTest(unittest.TestCase):
             self.assertEqual(sweep.run_sweep(), [])
         self.assertEqual(run.call_count, 1)
 
+    def test_query_model_passes_explicit_policy_flags(self):
+        captured = {}
+
+        def fake_run(args, **kwargs):
+            captured["args"] = args
+            captured["timeout"] = kwargs["timeout"]
+            return mock.Mock(
+                returncode=0,
+                stdout=json.dumps({"decisions": [{"action": "skip", "fingerprint": "x"}]})
+                + "\nsession_id: local\n",
+                stderr="",
+            )
+
+        with mock.patch.object(sweep.subprocess, "run", side_effect=fake_run):
+            decisions = sweep._query_model([{"fingerprint": "x"}])
+        self.assertEqual(decisions[0]["action"], "skip")
+        args = captured["args"]
+        self.assertEqual(args[args.index("-m") + 1], "opencode-go/deepseek-v4.1-flash")
+        self.assertEqual(args[args.index("--provider") + 1], "opencode-go")
+        self.assertEqual(args[args.index("--reasoning") + 1], "high")
+        self.assertIn("--ignore-rules", args)
+        self.assertIn("--max-turns", args)
+        self.assertIn("--oneshot", args)
+        self.assertIn("--query-file", args)
+        self.assertEqual(captured["timeout"], 420)
+
+    def test_policy_refusal_stops_before_hermes_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            site = root / "site.json"
+            state = root / "state.json"
+            digest_out = "\n".join(
+                [
+                    json.dumps({"kind": "sweep", "runs_examined": 1, "pending": 1}),
+                    json.dumps(
+                        {
+                            "kind": "failure",
+                            "fingerprint": "test-failure/web/home/aaaaaaaaaaaa",
+                            "run_id": "101",
+                        }
+                    ),
+                ]
+            )
+            calls = []
+
+            def fake_run(args, **kwargs):
+                calls.append(args)
+                if args[0] == sweep.sys.executable:
+                    return mock.Mock(returncode=0, stdout=digest_out, stderr="")
+                raise AssertionError(args)
+
+            with mock.patch.object(sweep, "_bin_dir", return_value=bin_dir), mock.patch.object(
+                sweep, "_paths", return_value=(site, state)
+            ), mock.patch.object(sweep.subprocess, "run", side_effect=fake_run), mock.patch.object(
+                sweep.model_policy,
+                "preflight",
+                return_value={"ok": False, "reason": "usage-weekly"},
+            ):
+                with self.assertRaises(sweep.Refuse) as caught:
+                    sweep.run_sweep()
+            self.assertIn("usage-weekly", str(caught.exception))
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(any(call[0] == sweep.HERMES for call in calls))
+            self.assertFalse((root / "decisions.json").exists())
+
     def test_run_sweep_writes_decisions_and_runs_scripts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -145,7 +212,16 @@ class SweepTest(unittest.TestCase):
 
             with mock.patch.object(sweep, "_bin_dir", return_value=bin_dir), mock.patch.object(
                 sweep, "_paths", return_value=(site, state)
-            ), mock.patch.object(sweep.subprocess, "run", side_effect=fake_run):
+            ), mock.patch.object(sweep.subprocess, "run", side_effect=fake_run), mock.patch.object(
+                sweep.model_policy,
+                "preflight",
+                return_value={
+                    "ok": True,
+                    "model": "opencode-go/deepseek-v4.1-flash",
+                    "reasoning": "high",
+                    "provider": "opencode-go",
+                },
+            ):
                 lines = sweep.run_sweep()
             decision_path = root / "decisions.json"
             self.assertTrue(decision_path.is_file())
@@ -154,6 +230,13 @@ class SweepTest(unittest.TestCase):
             self.assertEqual(saved["decisions"][0]["action"], "file")
             self.assertIn("Issues opened (1):", "\n".join(lines))
             self.assertEqual(len(calls), 4)
+            hermes_args = [call for call in calls if call[0] == sweep.HERMES][0]
+            self.assertEqual(
+                hermes_args[hermes_args.index("-m") + 1],
+                "opencode-go/deepseek-v4.1-flash",
+            )
+            self.assertEqual(hermes_args[hermes_args.index("--provider") + 1], "opencode-go")
+            self.assertEqual(hermes_args[hermes_args.index("--reasoning") + 1], "high")
 
 
 if __name__ == "__main__":
