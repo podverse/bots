@@ -12,7 +12,7 @@ cross-tier dependency violations, workspace duplication, and root script drift.
 | Hermes profile | `podverse-dep-hygiene` | `metaboost-dep-hygiene` |
 | Element room | **Dep Hygiene** in **Podverse bots** | **Dep Hygiene** in **MetaBoost bots** |
 | Model | DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`), reasoning `high`; [model policy](model-policy.md) | Same |
-| PR cap | Max 3 open PRs per role per repo | Same |
+| PR cap | Max 3 open bot PRs per repo across roles; max 3 per role (site-configurable) | Same |
 | PR posture | Ready-for-review PR only; never draft | Same |
 
 MetaBoost repositories (`podverse/metaboost`, `podverse/metaboost-registry`)
@@ -141,8 +141,10 @@ GitHub issue for operator architecture decisions, never to an automatic PR.
   secrets, deployed manifests, or generated output.
 - Never commit real secret values, credentials, private URLs, or machine-specific
   hosts/paths.
-- Open only ready-for-review PRs, never drafts; respect the max 3 open PRs per
-  role per repository cap enforced by the harness.
+- Open only ready-for-review PRs, never drafts; every bot PR carries `pr-bot`
+  and `pr-bot:dep-hygiene` labels and respects the repo-wide and per-role open
+  bot PR caps enforced by the harness. At cap the run skips quietly and advances
+  rotation to the next repository.
 
 ## Good and rejected examples
 

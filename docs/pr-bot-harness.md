@@ -76,13 +76,16 @@ Each repository entry requires:
 | `public` | Boolean public/private flag; private repositories still require verified server-side branch protection |
 | `checks` | Non-empty ordered list of deterministic verification commands |
 | `exclude_paths` | Optional extra path patterns this repo forbids |
+| `max_open_prs` | Optional repository-wide open bot PR cap; default `3`, integer `1`–`20` |
+| `max_open_prs_per_role` | Optional per-role open bot PR cap; default `3`, integer `1`–`20` |
 
 `model` is optional; when present it must be an approved model from
 [model-policy.md](model-policy.md) such as
 `opencode-go/deepseek-v4.1-flash`. The role's model and reasoning are fixed by
 the policy and passed explicitly to Hermes. A missing check list, duplicate
 repo, invalid branch, a repo outside the inventory, a repo routed to the wrong
-space, or a non-approved model is refused.
+space, a non-approved model, or a cap that is a boolean, non-integer, or outside
+`1`–`20` is refused.
 
 ## Isolation and path guardrails
 
@@ -99,21 +102,33 @@ SOPS/secret directories, SQL migrations, runtime state files
 
 ## Deterministic verification gate
 
-Before any push or PR, the runner:
+Before any clone, model call, push, or PR, the runner:
 
 1. Validates the site and state paths are outside the repository.
-2. Checks the open-PR cap and confirms the bot branch does not already exist.
-3. Applies the model's patch, then validates every changed path against the
+2. Mints an installation token and checks the repository-wide and per-role
+   open-bot-PR caps before cloning or calling the model. At either cap the run
+   is a quiet `SKIP_CAP` (exit 0): no clone, no model call, no failure record,
+   no room error, `last_skip` is recorded, and repository rotation advances to
+   the next repository.
+3. After validating a model `pr` decision, and before applying the patch or
+   running checks, confirms the `bot/<role>/<slug>` branch does not already
+   exist remotely. An existing branch is a quiet `SKIP_BRANCH_EXISTS` (exit 0):
+   no patch apply, verification, push, or label mutation; `last_skip` is
+   recorded and rotation advances.
+4. Applies the model's patch, then validates every changed path against the
    guardrails and optional role validator.
-4. Scans the PR title and body with the shared redaction scanner.
-5. Runs every configured check command in order inside the scratch clone with a
+5. Scans the PR title and body with the shared redaction scanner.
+6. Runs every configured check command in order inside the scratch clone with a
    bounded timeout.
+7. In the publish layer, rechecks the caps and remote branch, ensures the PR
+   labels exist, pushes the branch, opens the ready PR, and applies the labels.
 
 Any nonzero exit, timeout, missing command, redaction hit, or invalid path aborts
 the run. No branch is pushed and no PR is opened. The failure is recorded in the
 local state file's `last_failure` field (role, repo, stage, check index, exit
-code) without storing secret output. The gate is fail-closed and has no model
-repair retry.
+code) without storing secret output. Cap and existing-branch skips are quiet
+skips recorded in `last_skip`, not failures. The gate is fail-closed and has no
+model repair retry.
 
 Run the dry-run mode to validate the site, routing, and profile without network
 access or state changes:
@@ -145,13 +160,35 @@ summary. The model never receives credentials and never runs `git push` or `gh`.
 
 ## Throttling, rotation, and deduplication
 
-- **Open PR cap:** at most **3 open PRs per bot role per repository**, counted
-  from open PRs whose head branch starts with `bot/<role>/`. At cap, the bot
-  skips new PRs and branch pushes for that repo; deduped issues and private
-  security escalations are still allowed.
+- **Labels:** every bot PR carries `pr-bot` and `pr-bot:<role>` (for example
+  `pr-bot:code-cleaner`). Label names are public and contain no machine, token,
+  or secret data.
+- **Open PR caps:** by default at most **3 open bot PRs per repository across
+  all roles** and **3 per bot role per repository**. A site entry can override
+  each cap with `max_open_prs` and `max_open_prs_per_role` (both default `3`,
+  range `1`–`20`). Count an open PR by label or branch prefix:
+  - repository-wide: label `pr-bot` or a head branch matching a validated
+    `bot/<role>/<slug>` branch;
+  - per-role: label `pr-bot:<role>` or a head branch starting `bot/<role>/`.
+  A PR matching both label and branch is counted once. Unrelated PRs are ignored
+  even if the shared App authored them, and pre-label bot PRs still count
+  through the branch prefix fallback.
+- **At cap:** the pre-model cap check is a quiet `SKIP_CAP` (exit 0) before
+  cloning or calling the model, with no failure record and no room error. It
+  advances repository rotation so other repositories are still scanned and
+  records safe `{at, repo, role, reason}` in the state file's `last_skip` field
+  without touching `last_failure`. The publish layer rechecks both caps with
+  the site overrides before push/create or label mutation; a cap race maps to
+  the same quiet `SKIP_CAP`.
+- **Existing remote branch:** after a model `pr` decision is validated and
+  before applying the patch or running verification, an existing
+  `bot/<role>/<slug>` returns quiet `SKIP_BRANCH_EXISTS` (exit 0), advances
+  rotation, records `last_skip`, and does not push or run checks. The publish
+  layer keeps the branch-exists check as defense in depth.
 - **Rotation cursor:** `state.json` outside the repository tracks the next
   repository and directory slice so each role sweeps the whole inventory over
-  time. `pr_bot_run.py` advances the cursor after a completed pass.
+  time. `pr_bot_run.py` advances the cursor after a completed pass; a cap skip
+  advances to the next repository with `slice=0`.
 - **Fingerprint cooldowns:** issue decisions record a fingerprint keyed by repo,
   role, and stable fingerprint to suppress immediate duplicates; existing issues
   are also checked through the GitHub issue search using a hidden marker.
@@ -207,8 +244,19 @@ transition fallback only until it is verified.
 Publishing behavior:
 
 - `publish_pr.py` composes a ready-for-review PR body with the explanation and
-  passed checks, pushes the bot branch over HTTPS with the installation token,
-  opens a **ready** PR (`draft: false`), and refuses secret-shaped or empty text.
+  passed checks, rechecks the caps and remote branch, ensures the `pr-bot` and
+  `pr-bot:<role>` labels exist on the repository (creating missing labels with
+  safe color and description, and re-reading to handle an already-exists race),
+  pushes the bot branch over HTTPS with the installation token, opens a
+  **ready** PR (`draft: false`), and applies both labels to the new PR. Label
+  failures before push/create fail closed. If label application fails after the
+  PR is created, the error reports only the PR URL and safe reason, never the
+  token or raw API error body; branch-prefix counting still protects the cap.
+  The publish layer refuses secret-shaped or empty text.
+- Every repository using PR bots needs the labels `pr-bot` and `pr-bot:<role>`
+  for each enabled role. The shared App needs **Issues: write** to create and
+  apply labels. The publish layer auto-creates missing labels as a convenience;
+  operators may also create them manually during onboarding.
 - `publish_issue.py` opens a deduped issue with a hidden
   `<!-- pr-bot: <role> fingerprint: <fingerprint> -->` marker or comments on an
   existing open issue. Uncertain or operator-preference findings go to issues;
@@ -227,9 +275,14 @@ Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
 ## Operator setup checklist
 
 1. Create the single private **Podverse PR-bot** GitHub App under the `podverse`
-   organization with the permissions above, set **Only on this account**, and
-   install it on the `podverse/*` inventory repositories after their branch
-   rulesets are verified.
+   organization with the permissions above (including **Issues: write** for PR
+   labels), set **Only on this account**, and install it on the `podverse/*`
+   inventory repositories after their branch rulesets are verified. Ensure the
+   repository labels `pr-bot` and `pr-bot:<role>` exist, either by creating them
+   during onboarding or letting the publish layer create them. Confirm the
+   repo-wide default cap of 3 open bot PRs per repository; override per
+   repository with `max_open_prs` and `max_open_prs_per_role` in the site file if
+   the operator chooses different limits.
 2. Credential loading from OpenBao is required. Store its env/key in OpenBao
    under the operator-configured path (default `secret/bots/runner`) under the
    two keys above; verify `bao status` and that profiles load credential names
@@ -260,7 +313,8 @@ Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
    computer.
 5. Wire the schedule/profile scripts, run the harness dry-run against
    `podverse/podverse` and `podverse/metaboost`, then run a first live pass and
-   verify redaction, cap, and clean scratch cleanup.
+   verify redaction, repo-wide and per-role caps, labels, quiet cap skips, and
+   clean scratch cleanup.
 6. For a newly added nextgen repository, add it to
    `org-shared/docs/BRANCH-PROTECTION.md`, install the Podverse PR-bot App on the
    new `podverse` repository, and add the matching site inventory entry with the

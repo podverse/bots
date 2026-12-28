@@ -138,6 +138,33 @@ class SiteAndStateTest(unittest.TestCase):
         self.assertEqual(state["last_model_skip"]["reason"], "policy-error")
         self.assertNotIn("secret", json.dumps(state))
 
+    def test_site_caps_default_and_validate_overrides(self):
+        root = Path(__file__).resolve().parents[2]
+        data = json.loads((root / "docs" / "pr-bot-site.example.json").read_text())
+        cleaned = common.validate_site(data)
+        for entry in cleaned["repositories"]:
+            self.assertEqual(entry["max_open_prs"], common.OPEN_PR_CAP_PER_REPO)
+            self.assertEqual(
+                entry["max_open_prs_per_role"], common.OPEN_PR_CAP_PER_ROLE
+            )
+        overridden = json.loads(json.dumps(data))
+        overridden["repositories"][0]["max_open_prs"] = 5
+        overridden["repositories"][0]["max_open_prs_per_role"] = 1
+        cleaned = common.validate_site(overridden)
+        self.assertEqual(cleaned["repositories"][0]["max_open_prs"], 5)
+        self.assertEqual(cleaned["repositories"][0]["max_open_prs_per_role"], 1)
+        for key in ("max_open_prs", "max_open_prs_per_role"):
+            for bad in (True, False, "3", 3.0, None, 0, 21, -1):
+                bad_data = json.loads(json.dumps(data))
+                bad_data["repositories"][0][key] = bad
+                with self.assertRaises(common.BotRefusal):
+                    common.validate_site(bad_data)
+        for good in (1, 20):
+            good_data = json.loads(json.dumps(data))
+            good_data["repositories"][0]["max_open_prs"] = good
+            good_data["repositories"][0]["max_open_prs_per_role"] = good
+            common.validate_site(good_data)
+
     def test_require_outside_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
@@ -195,10 +222,69 @@ class SiteAndStateTest(unittest.TestCase):
             common.record_failure(
                 state, "podverse/bots", "docs-sync", "verification", 1, 2, now=50
             )
+            common.record_skip(state, "podverse/bots", "docs-sync", "repo-cap", now=60)
+            self.assertEqual(state["last_skip"]["reason"], "repo-cap")
+            self.assertEqual(state["last_failure"]["exit_code"], 2)
+            common.advance_rotation_repo(site, state)
+            self.assertEqual(state["rotation"], {"repo_index": 0, "slice": 0})
             common.save_state(path, state)
             loaded = common.load_state(path)
             self.assertEqual(loaded["fingerprints"]["podverse/bots|docs-sync|fp-1"]["issue"], 4)
             self.assertEqual(loaded["last_failure"]["exit_code"], 2)
+            self.assertEqual(
+                loaded["last_skip"],
+                {
+                    "at": 60,
+                    "repo": "podverse/bots",
+                    "role": "docs-sync",
+                    "reason": "repo-cap",
+                },
+            )
+
+    def test_state_normalizes_legacy_and_last_skip(self):
+        legacy = common._normalize_state(
+            {
+                "version": 1,
+                "rotation": {"repo_index": 1, "slice": 2},
+                "fingerprints": {},
+                "last_failure": None,
+            }
+        )
+        self.assertIsNone(legacy["last_skip"])
+        normalized = common._normalize_state(
+            {
+                "last_skip": {
+                    "at": 12,
+                    "repo": "podverse/bots",
+                    "role": "code-cleaner",
+                    "reason": "branch-exists",
+                }
+            }
+        )
+        self.assertEqual(
+            normalized["last_skip"],
+            {
+                "at": 12,
+                "repo": "podverse/bots",
+                "role": "code-cleaner",
+                "reason": "branch-exists",
+            },
+        )
+        for bad in ("text", {"at": True}, {"reason": 5}):
+            with self.assertRaises(common.BotRefusal):
+                common._normalize_state({"last_skip": bad})
+
+    def test_advance_rotation_repo_wraps_and_resets_slice(self):
+        state = common.default_state()
+        state["rotation"] = {"repo_index": 1, "slice": 3}
+        site = {
+            "repositories": [
+                {"repo": "podverse/a"},
+                {"repo": "podverse/b"},
+            ]
+        }
+        common.advance_rotation_repo(site, state)
+        self.assertEqual(state["rotation"], {"repo_index": 0, "slice": 0})
 
     def test_load_state_rejects_corrupt_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -276,22 +362,108 @@ class GitHubPublishHelpersTest(unittest.TestCase):
         with self.assertRaises(common.BotRefusal):
             common.assert_installation_token("short")
 
-    def test_open_pr_count_filters_role_prefix_and_enforces_cap(self):
+    def test_pr_bot_labels_validate_role(self):
+        self.assertEqual(
+            common.pr_bot_labels("code-cleaner"),
+            ["pr-bot", "pr-bot:code-cleaner"],
+        )
+        with self.assertRaises(common.BotRefusal):
+            common.pr_bot_labels("unknown")
+
+    def test_open_pr_count_matches_labels_or_branch_prefix_and_ignores_others(self):
         pulls = [
-            {"head": {"ref": "bot/code-cleaner/one"}},
-            {"head": {"ref": "bot/code-cleaner/two"}},
-            {"head": {"ref": "bot/docs-sync/three"}},
-            {"head": {"ref": "operator/four"}},
+            {"number": 1, "head": {"ref": "bot/code-cleaner/one"}},
+            {"number": 2, "head": {"ref": "operator/two"}, "labels": [{"name": "pr-bot:code-cleaner"}]},
+            {
+                "number": 3,
+                "head": {"ref": "bot/code-cleaner/three"},
+                "labels": [{"name": "pr-bot:code-cleaner"}],
+            },
+            {"number": 4, "head": {"ref": "bot/docs-sync/three"}, "labels": [{"name": "pr-bot"}]},
+            {"number": 5, "head": {"ref": "feature/not-a-bot"}, "labels": [{"name": "other"}]},
+            {"number": 6, "head": {"ref": "bot/unknown-role/x"}, "labels": []},
+        ]
+        with mock.patch.object(common, "github_request", return_value=pulls) as request:
+            self.assertEqual(
+                common.open_bot_pr_count("podverse/bots", "code-cleaner", self.TOKEN), 3
+            )
+            self.assertEqual(request.call_args[0][1], "/repos/podverse/bots/pulls?state=open&per_page=100&page=1")
+        # PR 3 matches both label and branch but is counted once.
+        with mock.patch.object(common, "github_request", return_value=pulls):
+            result = common.check_pr_caps(
+                "podverse/bots",
+                "code-cleaner",
+                self.TOKEN,
+                repo_cap=10,
+                role_cap=10,
+            )
+        self.assertEqual(result, {"ok": True, "reason": "", "repo_open": 3, "role_open": 3})
+
+    def test_open_bot_pr_records_paginate(self):
+        first = [
+            {"number": index, "head": {"ref": "operator/" + str(index)}, "labels": []}
+            for index in range(1, 101)
+        ]
+        second = [
+            {"number": 101, "head": {"ref": "bot/docs-sync/page-two"}, "labels": []}
+        ]
+        paths = []
+
+        def fake_request(method, path, **kwargs):
+            paths.append(path)
+            return first if path.endswith("page=1") else second
+
+        with mock.patch.object(common, "github_request", side_effect=fake_request):
+            result = common.check_pr_caps(
+                "podverse/bots", "docs-sync", self.TOKEN, repo_cap=5, role_cap=5
+            )
+        self.assertEqual(len(paths), 2)
+        self.assertTrue(paths[1].endswith("page=2"))
+        self.assertEqual(result["repo_open"], 1)
+        self.assertEqual(result["role_open"], 1)
+
+    def test_check_pr_caps_reports_repo_and_role_caps(self):
+        pulls = [
+            {"number": 1, "head": {"ref": "bot/code-cleaner/one"}, "labels": [{"name": "pr-bot"}]},
+            {"number": 2, "head": {"ref": "bot/code-cleaner/two"}, "labels": [{"name": "pr-bot"}]},
+            {"number": 3, "head": {"ref": "bot/docs-sync/three"}, "labels": [{"name": "pr-bot"}]},
+            {"number": 4, "head": {"ref": "operator/four"}, "labels": []},
         ]
         with mock.patch.object(common, "github_request", return_value=pulls):
-            self.assertEqual(
-                common.open_bot_pr_count("podverse/bots", "code-cleaner", self.TOKEN), 2
+            repo_hit = common.check_pr_caps(
+                "podverse/bots", "code-cleaner", self.TOKEN
             )
-            common.ensure_pr_cap("podverse/bots", "code-cleaner", self.TOKEN, cap=3)
-        three = pulls[:2] + [{"head": {"ref": "bot/code-cleaner/three"}}]
-        with mock.patch.object(common, "github_request", return_value=three):
+            self.assertFalse(repo_hit["ok"])
+            self.assertEqual(repo_hit["reason"], "repo-cap")
+            self.assertEqual(repo_hit["repo_open"], 3)
+            self.assertEqual(repo_hit["role_open"], 2)
+            role_hit = common.check_pr_caps(
+                "podverse/bots",
+                "code-cleaner",
+                self.TOKEN,
+                repo_cap=5,
+                role_cap=2,
+            )
+            self.assertFalse(role_hit["ok"])
+            self.assertEqual(role_hit["reason"], "role-cap")
+            ok = common.check_pr_caps(
+                "podverse/bots",
+                "code-cleaner",
+                self.TOKEN,
+                repo_cap=4,
+                role_cap=3,
+            )
+            self.assertTrue(ok["ok"])
+            self.assertEqual(ok["reason"], "")
+        with mock.patch.object(common, "github_request", return_value=pulls[:2]):
+            self.assertEqual(
+                common.ensure_pr_cap("podverse/bots", "code-cleaner", self.TOKEN, cap=3),
+                2,
+            )
             with self.assertRaises(common.BotRefusal):
-                common.ensure_pr_cap("podverse/bots", "code-cleaner", self.TOKEN, cap=3)
+                common.ensure_pr_cap(
+                    "podverse/bots", "code-cleaner", self.TOKEN, cap=2, repo_cap=10
+                )
 
     def test_branch_protection_requires_rules_approval_and_no_bypass(self):
         base_rules = [

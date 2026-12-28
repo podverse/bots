@@ -1,5 +1,6 @@
 """Tests for the passive PR-bot runner and verification gate."""
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -36,6 +37,37 @@ def make_site(root):
                         "checks": ["true"],
                         "exclude_paths": [],
                     }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return site
+
+
+def make_multi_site(root):
+    site = root / "site.json"
+    site.write_text(
+        json.dumps(
+            {
+                "model": common.MODEL,
+                "repositories": [
+                    {
+                        "repo": "podverse/bots",
+                        "space": "podverse",
+                        "default_branch": "main",
+                        "public": True,
+                        "checks": ["true"],
+                        "exclude_paths": [],
+                    },
+                    {
+                        "repo": "podverse/podverse",
+                        "space": "podverse",
+                        "default_branch": "develop",
+                        "public": True,
+                        "checks": ["true"],
+                        "exclude_paths": [],
+                    },
                 ],
             }
         ),
@@ -298,7 +330,13 @@ class RunOnceTest(unittest.TestCase):
                 "model_preflight",
                 return_value={"ok": False, "reason": "usage-weekly"},
             ), mock.patch.object(
-                common, "load_app_credentials", side_effect=AssertionError("no credentials")
+                common, "load_app_credentials", return_value=object()
+            ), mock.patch.object(
+                common, "mint_github_token", return_value=TOKEN
+            ), mock.patch.object(
+                common,
+                "check_pr_caps",
+                return_value={"ok": True, "reason": "", "repo_open": 0, "role_open": 0},
             ), mock.patch.object(
                 run, "prepare_scratch_clone", side_effect=AssertionError("no clone")
             ), mock.patch.object(
@@ -322,6 +360,14 @@ class RunOnceTest(unittest.TestCase):
                 common,
                 "model_preflight",
                 return_value={"ok": False, "reason": "model-banned"},
+            ), mock.patch.object(
+                common, "load_app_credentials", return_value=object()
+            ), mock.patch.object(
+                common, "mint_github_token", return_value=TOKEN
+            ), mock.patch.object(
+                common,
+                "check_pr_caps",
+                return_value={"ok": True, "reason": "", "repo_open": 0, "role_open": 0},
             ), redirect_stdout(output):
                 code = run.main(
                     [
@@ -363,12 +409,13 @@ class RunOnceTest(unittest.TestCase):
                 },
             ), mock.patch.object(common, "load_app_credentials", return_value=object()), \
                 mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
-                mock.patch.object(common, "ensure_pr_cap", return_value=0), \
+                mock.patch.object(common, "check_pr_caps", return_value={"ok": True, "reason": "", "repo_open": 0, "role_open": 0}), \
                 mock.patch.object(run, "load_role_plugin", return_value=role_module), \
                 mock.patch.object(run, "prepare_scratch_clone", return_value=root / "scratch"), \
                 mock.patch.object(run, "repo_files", return_value=["src/a.py"]), \
                 mock.patch.object(run, "extract_context", return_value=[]), \
                 mock.patch.object(run, "query_model", return_value=decision), \
+                mock.patch.object(common, "remote_branch_exists", return_value=False), \
                 mock.patch.object(run, "apply_patch"), \
                 mock.patch.object(run.publish_pr, "changed_paths", return_value=["src/a.py"]), \
                 mock.patch.object(
@@ -385,6 +432,218 @@ class RunOnceTest(unittest.TestCase):
             saved = common.load_state(state)
             self.assertEqual(saved["last_failure"]["stage"], "verification")
             self.assertEqual(saved["last_failure"]["exit_code"], 1)
+
+    def test_repo_cap_skips_before_clone_model_and_advances_rotation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_multi_site(root)
+            state = root / "state.json"
+            cap_result = {
+                "ok": False,
+                "reason": "repo-cap",
+                "repo_open": 3,
+                "role_open": 0,
+            }
+            with mock.patch.object(common, "load_app_credentials", return_value=object()), \
+                mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
+                mock.patch.object(common, "check_pr_caps", return_value=cap_result) as cap_check, \
+                mock.patch.object(run, "load_role_plugin") as load_role, \
+                mock.patch.object(run, "prepare_scratch_clone") as clone, \
+                mock.patch.object(run, "extract_context") as extract, \
+                mock.patch.object(run, "query_model") as query:
+                result = run.run_once(self._args(root, site, state))
+            self.assertEqual(
+                result,
+                {
+                    "status": "SKIP_CAP",
+                    "repo": "podverse/bots",
+                    "role": "code-cleaner",
+                    "reason": "repo-cap",
+                    "repo_open": 3,
+                    "role_open": 0,
+                },
+            )
+            load_role.assert_not_called()
+            clone.assert_not_called()
+            extract.assert_not_called()
+            query.assert_not_called()
+            cap_check.assert_called_once()
+            saved = common.load_state(state)
+            self.assertEqual(saved["rotation"], {"repo_index": 1, "slice": 0})
+            self.assertIsNone(saved["last_failure"])
+            self.assertEqual(saved["last_skip"]["repo"], "podverse/bots")
+            self.assertEqual(saved["last_skip"]["role"], "code-cleaner")
+            self.assertEqual(saved["last_skip"]["reason"], "repo-cap")
+
+    def test_role_cap_skips_quietly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            cap_result = {
+                "ok": False,
+                "reason": "role-cap",
+                "repo_open": 2,
+                "role_open": 2,
+            }
+            with mock.patch.object(common, "load_app_credentials", return_value=object()), \
+                mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
+                mock.patch.object(common, "check_pr_caps", return_value=cap_result), \
+                mock.patch.object(run, "load_role_plugin") as load_role, \
+                mock.patch.object(run, "prepare_scratch_clone") as clone, \
+                mock.patch.object(run, "query_model") as query:
+                result = run.run_once(self._args(root, site, state))
+            self.assertEqual(result["status"], "SKIP_CAP")
+            self.assertEqual(result["reason"], "role-cap")
+            load_role.assert_not_called()
+            clone.assert_not_called()
+            query.assert_not_called()
+            saved = common.load_state(state)
+            self.assertEqual(saved["last_skip"]["reason"], "role-cap")
+            self.assertIsNone(saved["last_failure"])
+
+    def test_main_prints_safe_skip_json_exit_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            cap_result = {
+                "ok": False,
+                "reason": "repo-cap",
+                "repo_open": 3,
+                "role_open": 0,
+            }
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with mock.patch.object(common, "load_app_credentials", return_value=object()), \
+                mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
+                mock.patch.object(common, "check_pr_caps", return_value=cap_result):
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = run.main(
+                        [
+                            "--site",
+                            str(site),
+                            "--state",
+                            str(state),
+                            "--role",
+                            "code-cleaner",
+                            "--repo",
+                            "podverse/bots",
+                        ]
+                    )
+            self.assertEqual(code, 0)
+            printed = json.loads(stdout.getvalue())
+            self.assertEqual(printed["status"], "SKIP_CAP")
+            self.assertEqual(printed["reason"], "repo-cap")
+            self.assertNotIn("REFUSED", stdout.getvalue() + stderr.getvalue())
+            self.assertNotIn(TOKEN, stdout.getvalue() + stderr.getvalue())
+
+    def test_publish_time_cap_race_maps_to_quiet_skip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            role_module = SimpleNamespace(PROMPT="Role prompt", validate_patch=None)
+            decision = {
+                "action": "pr",
+                "slug": "tidy",
+                "title": "Tidy",
+                "body": "Body",
+                "patch": "diff --git a/src/a.py b/src/a.py\n",
+            }
+            with mock.patch.object(
+                common,
+                "model_preflight",
+                return_value={
+                    "ok": True,
+                    "model": "opencode-go/deepseek-v4.1-flash",
+                    "reasoning": "low",
+                    "provider": "opencode-go",
+                },
+            ), mock.patch.object(common, "load_app_credentials", return_value=object()), \
+                mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
+                mock.patch.object(common, "check_pr_caps", return_value={"ok": True, "reason": "", "repo_open": 0, "role_open": 0}), \
+                mock.patch.object(run, "load_role_plugin", return_value=role_module), \
+                mock.patch.object(run, "prepare_scratch_clone", return_value=root / "scratch"), \
+                mock.patch.object(run, "repo_files", return_value=["src/a.py"]), \
+                mock.patch.object(run, "extract_context", return_value=[]), \
+                mock.patch.object(run, "query_model", return_value=decision), \
+                mock.patch.object(common, "remote_branch_exists", return_value=False), \
+                mock.patch.object(run, "apply_patch") as apply, \
+                mock.patch.object(run.publish_pr, "changed_paths", return_value=["src/a.py"]), \
+                mock.patch.object(run, "run_verification_gate", return_value=["true"]) as verify, \
+                mock.patch.object(
+                    run.publish_pr,
+                    "publish_pull_request",
+                    side_effect=common.BotCapReached("repo-cap", 3, 1),
+                ), \
+                mock.patch.object(run, "cleanup_scratch") as cleanup:
+                result = run.run_once(self._args(root, site, state))
+            apply.assert_called_once()
+            verify.assert_called_once()
+            cleanup.assert_called_once()
+            self.assertEqual(result["status"], "SKIP_CAP")
+            self.assertEqual(result["reason"], "repo-cap")
+            self.assertEqual(result["repo_open"], 3)
+            self.assertEqual(result["role_open"], 1)
+            saved = common.load_state(state)
+            self.assertEqual(saved["last_skip"]["reason"], "repo-cap")
+            self.assertIsNone(saved["last_failure"])
+
+    def test_existing_remote_branch_skips_before_patch_and_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_multi_site(root)
+            state = root / "state.json"
+            role_module = SimpleNamespace(PROMPT="Role prompt", validate_patch=None)
+            decision = {
+                "action": "pr",
+                "slug": "tidy",
+                "title": "Tidy",
+                "body": "Body",
+                "patch": "diff --git a/src/a.py b/src/a.py\n",
+            }
+            order = []
+
+            def branch_check(*args, **kwargs):
+                order.append("branch-exists")
+                return True
+
+            with mock.patch.object(
+                common,
+                "model_preflight",
+                return_value={
+                    "ok": True,
+                    "model": "opencode-go/deepseek-v4.1-flash",
+                    "reasoning": "low",
+                    "provider": "opencode-go",
+                },
+            ), mock.patch.object(common, "load_app_credentials", return_value=object()), \
+                mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
+                mock.patch.object(common, "check_pr_caps", return_value={"ok": True, "reason": "", "repo_open": 0, "role_open": 0}) as cap_check, \
+                mock.patch.object(run, "load_role_plugin", return_value=role_module), \
+                mock.patch.object(run, "prepare_scratch_clone", return_value=root / "scratch"), \
+                mock.patch.object(run, "repo_files", return_value=["src/a.py"]), \
+                mock.patch.object(run, "extract_context", return_value=[]), \
+                mock.patch.object(run, "query_model", return_value=decision), \
+                mock.patch.object(common, "remote_branch_exists", side_effect=branch_check) as branch, \
+                mock.patch.object(run, "apply_patch", side_effect=lambda *a, **k: order.append("apply")) as apply, \
+                mock.patch.object(run, "run_verification_gate", side_effect=lambda *a, **k: order.append("verify")) as verify, \
+                mock.patch.object(run.publish_pr, "publish_pull_request") as publish, \
+                mock.patch.object(run, "cleanup_scratch") as cleanup:
+                result = run.run_once(self._args(root, site, state))
+            self.assertEqual(result["status"], "SKIP_BRANCH_EXISTS")
+            self.assertEqual(result["branch"], "bot/code-cleaner/tidy")
+            branch.assert_called_once()
+            apply.assert_not_called()
+            verify.assert_not_called()
+            publish.assert_not_called()
+            cleanup.assert_called_once()
+            self.assertEqual(order, ["branch-exists"])
+            saved = common.load_state(state)
+            self.assertEqual(saved["last_skip"]["reason"], "branch-exists")
+            self.assertIsNone(saved["last_failure"])
+            self.assertEqual(saved["rotation"], {"repo_index": 1, "slice": 0})
 
     def test_issue_dispatch_publishes_and_saves_state(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -409,7 +668,7 @@ class RunOnceTest(unittest.TestCase):
                 },
             ), mock.patch.object(common, "load_app_credentials", return_value=object()), \
                 mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
-                mock.patch.object(common, "ensure_pr_cap", return_value=0), \
+                mock.patch.object(common, "check_pr_caps", return_value={"ok": True, "reason": "", "repo_open": 0, "role_open": 0}), \
                 mock.patch.object(run, "load_role_plugin", return_value=role_module), \
                 mock.patch.object(run, "prepare_scratch_clone", return_value=root / "scratch"), \
                 mock.patch.object(run, "repo_files", return_value=["src/a.py"]), \

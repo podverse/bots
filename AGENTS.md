@@ -55,8 +55,11 @@ each run clones an isolated scratch clone under the profile's job directory outs
 every checkout, applies a validated patch, runs the configured verification gate,
 and discards the scratch clone. They publish only through the scripts in
 `scripts/pr-bots/`, with short-lived GitHub App installation tokens, push only
-`bot/<role>/<slug>` branches, open ready-for-review PRs (never drafts), respect the
-cap of three open PRs per role per repository, and never merge. Sensitive findings
+`bot/<role>/<slug>` branches, label every bot PR with `pr-bot` and
+`pr-bot:<role>`, open ready-for-review PRs (never drafts), respect the repo-wide
+cap of three open bot PRs per repository and the per-role cap of three, skip
+quietly before cloning or calling the model at either cap, and never merge.
+Sensitive findings
 stay in local `private-findings.md` and are never public.
 
 Every repository checkout on a computer that runs bots is read-only for agents.
