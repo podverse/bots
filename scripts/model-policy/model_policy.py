@@ -643,6 +643,8 @@ def check_go_usage(
     )
     if not isinstance(payload, dict):
         raise ModelPolicyError("usage-malformed")
+    if isinstance(payload.get("usage"), dict):
+        payload = payload["usage"]
     percents = {}
     for period in USAGE_PERIODS:
         section = payload.get(period)
