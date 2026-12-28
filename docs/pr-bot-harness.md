@@ -100,6 +100,37 @@ SOPS/secret directories, SQL migrations, runtime state files
 `handoffs.md`), `.git`, and `.llm`. Lockfiles are refused for every role except
 `dep-hygiene`. A site entry can add more `exclude_paths`.
 
+## Passive queue and token controls
+
+Scheduled passive jobs run through the shared single-flight queue documented in
+[passive-queue.md](passive-queue.md). PR bots use key
+`podverse-<role>` / `metaboost-<role>`, priority 1, and a 300 s max wait; triage
+and CI triage use their app keys, priority 0, and a 120 s max wait. Queue skips
+(coalesced, full, timeout, expiry), usage/budget ceilings, and model-policy
+usage refusals exit 0 quietly and record only safe audit reasons or local state
+fields, never command output or secrets. Dry-runs do not touch queue state or
+call the model. A missing `PASSIVE_QUEUE_SCRIPT` fails closed before any clone
+or model request.
+
+Before a clone or model request, the shared model policy guard checks the
+profile, live OpenCode Go model catalog, and Go usage ceilings (rolling < 50%,
+weekly < 75%, monthly < 85%). Immediately before each provider attempt the
+runner atomically reserves one slot in the shared local model-call budget
+(default 4/hour, 40/day across all passive profiles). Blocked checks return
+exit 0 with no model call; PR-bot skips record a safe `last_model_skip` or
+`last_skip` object in `state.json` (`at`, `repo`, `role`, `reason`).
+
+After the scratch clone and slice selection, the runner calls the role's optional
+`prefilter(repo_dir, files)` hook before extracting context or asking the model.
+Only candidate paths returned by the hook are read into context, plus bounded
+deterministic evidence; an empty candidate list advances rotation, records
+`no-candidates`, and returns `SKIP_NO_CANDIDATES` with exit 0 without a model
+call or budget charge. Context caps are 8,000 bytes per file and 32,000 bytes
+total. Role candidate limits are explicit: `code-cleaner` and `test-gaps` cap
+at three files when there is no history; deterministic roles use their finding
+hooks (`docs-sync`, `guidance-auditor`, `ci-optimizer`, `security-scanner`,
+`dep-hygiene`).
+
 ## Deterministic verification gate
 
 Before any clone, model call, push, or PR, the runner:
@@ -311,11 +342,20 @@ Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
 4. Copy the site example outside the repository, fill in real check commands,
    and place state/private findings beside the job directory on the operator
    computer.
-5. Wire the schedule/profile scripts, run the harness dry-run against
+5. Install the shared queue per [Passive queue and token budgets](passive-queue.md):
+   copy `scripts/passive-queue/queue.py` to `~/.hermes/passive-queue/queue.py`
+   and add only the `PASSIVE_QUEUE_SCRIPT` path pointer to each included profile
+   `.env`. Verify two concurrent manual triggers run strictly one after the
+   other and record quiet queue skips correctly.
+6. Wire the schedule/profile scripts, run the harness dry-run against
    `podverse/podverse` and `podverse/metaboost`, then run a first live pass and
    verify redaction, repo-wide and per-role caps, labels, quiet cap skips, and
    clean scratch cleanup.
-6. For a newly added nextgen repository, add it to
+7. Add PR-bot schedules only after #42, #43, and #45 are complete. Start with
+   `podverse-code-cleaner` and `podverse-docs-sync` only every 4 hours at
+   staggered minute offsets, and observe queue and usage for 48 hours before
+   enabling another role.
+8. For a newly added nextgen repository, add it to
    `org-shared/docs/BRANCH-PROTECTION.md`, install the Podverse PR-bot App on the
    new `podverse` repository, and add the matching site inventory entry with the
    correct space routing. Do not enroll repositories outside the `podverse`
@@ -340,5 +380,8 @@ python3 scripts/pr-bots/test_guidance_auditor.py
 python3 scripts/pr-bots/test_ci_optimizer.py
 python3 scripts/pr-bots/test_dep_hygiene.py
 python3 scripts/pr-bots/test_test_gaps.py
+python3 scripts/passive-queue/test_queue.py
+python3 scripts/test_triage_digest.py
+python3 scripts/test_test_triage_sweep.py
 bash scripts/check-public.sh
 ```

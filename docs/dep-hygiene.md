@@ -181,6 +181,11 @@ Rejected:
 - Unit tests: `scripts/pr-bots/test_dep_hygiene.py` cover the `org-shared` sync
   flow, dynamic-import false-positive guards, tier-violation routing to Issue,
   guardrails, and verification category enforcement.
+- Pre-model gate: `prefilter` returns only manifests/pointers with deterministic
+  findings from org-shared lag, unused dependencies, or tier violations (at most
+  8 candidates); clean slices skip without a model call. Context caps are 8,000
+  bytes per file and 32,000 bytes total; queue, usage, and budget controls are
+  in [passive-queue.md](passive-queue.md).
 - Requires the shared PR-bot harness in `scripts/pr-bots/` and the org-shared
   governance guidance in `podverse/org-shared` PR #165.
 

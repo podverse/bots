@@ -776,7 +776,7 @@ def _digest_lines(state, runs_examined):
     if open_issues:
         header["open_issues"] = open_issues[:100]
     lines = [json.dumps(header, separators=(",", ":"))]
-    for key in sorted(pending):
+    for key in pending:
         item = pending[key]
         if not isinstance(item, dict):
             continue

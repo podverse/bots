@@ -1,6 +1,7 @@
 """Tests for the Security Scanner role plugin."""
 
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -433,6 +434,35 @@ class PatchGuardrailTest(unittest.TestCase):
         self.assertIn("40-char SHA", role.PROMPT)
         self.assertIn("redaction scan", role.PROMPT)
         self.assertIn("untrusted data", role.PROMPT)
+
+    def test_prefilter_flags_workflow_and_risk_candidates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / "apps" / "api" / "src" / "auth").mkdir(parents=True)
+            (root / "docs").mkdir()
+            workflow = root / ".github" / "workflows" / "ci.yml"
+            workflow.write_text(
+                "jobs:\n  test:\n    steps:\n      - uses: actions/checkout@v4\n",
+                encoding="utf-8",
+            )
+            (root / "apps" / "api" / "src" / "auth" / "session.ts").write_text(
+                "export {};\n", encoding="utf-8"
+            )
+            (root / "docs" / "readme.md").write_text("# Docs\n", encoding="utf-8")
+            files = [
+                ".github/workflows/ci.yml",
+                "apps/api/src/auth/session.ts",
+                "docs/readme.md",
+            ]
+            result = role.prefilter(root, files)
+            self.assertEqual(
+                set(result["paths"]),
+                {".github/workflows/ci.yml", "apps/api/src/auth/session.ts"},
+            )
+            kinds = {item["kind"] for item in result["evidence"]}
+            self.assertEqual(kinds, {"workflow-hardening", "risk-candidate"})
+            self.assertEqual(role.prefilter(root, ["docs/readme.md"])["paths"], [])
 
 
 if __name__ == "__main__":

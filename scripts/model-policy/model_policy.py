@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 import urllib.error
@@ -70,8 +71,16 @@ USAGE_ENV_KEYS = {
 USAGE_PERIODS = ("rolling", "weekly", "monthly")
 ALLOW_LIMITED_REGIONS_ENV = "BOT_GO_ALLOW_LIMITED_REGIONS"
 
+DEFAULT_MAX_CALLS_PER_HOUR = 4
+DEFAULT_MAX_CALLS_PER_DAY = 40
+BUDGET_HOUR_ENV = "PASSIVE_MAX_MODEL_CALLS_PER_HOUR"
+BUDGET_DAY_ENV = "PASSIVE_MAX_MODEL_CALLS_PER_DAY"
+MODEL_CALLS_RETENTION_SECONDS = 7 * 24 * 60 * 60
+STALE_STARTED_SECONDS = 15 * 60
+
 PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 BANNED_VARIANT_RE = re.compile(r"(?:^|[-#])(?:ultra-)?fast(?:$|[-#])")
+MODEL_CALL_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 
 class ModelPolicyError(Exception):
@@ -669,6 +678,229 @@ def check_go_usage(
         "monthly": percents["monthly"],
         "thresholds": limits,
     }
+
+
+def queue_state_dir(override=None):
+    if override is not None:
+        raw = str(override).strip()
+    else:
+        raw = os.environ.get("PASSIVE_QUEUE_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".hermes" / "passive-queue"
+
+
+def _budget_positive_int(env, name, default, minimum=1):
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ModelPolicyError("budget-config") from None
+    if value < minimum:
+        raise ModelPolicyError("budget-config")
+    return value
+
+
+def budget_limits(env=None):
+    values = os.environ if env is None else env
+    return {
+        "hour": _budget_positive_int(
+            values, BUDGET_HOUR_ENV, DEFAULT_MAX_CALLS_PER_HOUR
+        ),
+        "day": _budget_positive_int(
+            values, BUDGET_DAY_ENV, DEFAULT_MAX_CALLS_PER_DAY
+        ),
+    }
+
+
+def _budget_db_path(state_dir_override=None):
+    return queue_state_dir(state_dir_override) / "queue.sqlite3"
+
+
+def _budget_connect(state_dir_override=None):
+    directory = queue_state_dir(state_dir_override)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(directory, 0o700)
+    except OSError:
+        pass
+    path = _budget_db_path(state_dir_override)
+    last_error = None
+    for _attempt in range(100):
+        connection = None
+        try:
+            previous = os.umask(0o077)
+            try:
+                connection = sqlite3.connect(
+                    str(path), timeout=10.0, isolation_level=None
+                )
+            finally:
+                os.umask(previous)
+            connection.row_factory = sqlite3.Row
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+            connection.execute("PRAGMA busy_timeout = 5000")
+            try:
+                mode_row = connection.execute(
+                    "PRAGMA journal_mode"
+                ).fetchone()
+                mode = str(mode_row[0]).lower() if mode_row else ""
+                if mode != "wal":
+                    connection.execute("PRAGMA journal_mode = WAL").fetchone()
+            except sqlite3.OperationalError as exc:
+                text = str(exc).lower()
+                if "locked" not in text and "busy" not in text:
+                    raise
+                connection.close()
+                last_error = exc
+                time.sleep(0.05)
+                continue
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS model_calls ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "profile TEXT NOT NULL, "
+                "role TEXT NOT NULL, "
+                "called_at INTEGER NOT NULL, "
+                "outcome TEXT NOT NULL)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS model_calls_called_at "
+                "ON model_calls(called_at)"
+            )
+            return connection
+        except sqlite3.OperationalError as exc:
+            if connection is not None:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+            text = str(exc).lower()
+            last_error = exc
+            if "locked" not in text and "busy" not in text:
+                raise
+            time.sleep(0.05)
+    if last_error is not None:
+        raise last_error
+    raise sqlite3.OperationalError("database is unavailable")
+
+
+def _count_model_calls(connection, now):
+    hour = connection.execute(
+        "SELECT COUNT(*) FROM model_calls WHERE called_at > ?",
+        (int(now) - 3600,),
+    ).fetchone()[0]
+    day = connection.execute(
+        "SELECT COUNT(*) FROM model_calls WHERE called_at > ?",
+        (int(now) - 86400,),
+    ).fetchone()[0]
+    return int(hour), int(day)
+
+
+def count_model_calls(now=None, state_dir_override=None):
+    moment = int(time.time() if now is None else now)
+    connection = _budget_connect(state_dir_override)
+    try:
+        hour, day = _count_model_calls(connection, moment)
+    finally:
+        connection.close()
+    return {"hour": hour, "day": day}
+
+
+def reserve_model_call(
+    profile,
+    role,
+    now=None,
+    state_dir_override=None,
+    env=None,
+):
+    """Atomically reserve one provider attempt against the local call budget."""
+    if not isinstance(profile, str) or not MODEL_CALL_KEY_RE.match(profile):
+        return {"ok": False, "reason": "budget-config"}
+    if not isinstance(role, str) or not MODEL_CALL_KEY_RE.match(role):
+        return {"ok": False, "reason": "budget-config"}
+    try:
+        limits = budget_limits(env)
+    except ModelPolicyError:
+        return {"ok": False, "reason": "budget-config"}
+    moment = int(time.time() if now is None else now)
+    connection = _budget_connect(state_dir_override)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            hour, day = _count_model_calls(connection, moment)
+            if hour >= limits["hour"]:
+                connection.execute("ROLLBACK")
+                return {"ok": False, "reason": "budget-hour"}
+            if day >= limits["day"]:
+                connection.execute("ROLLBACK")
+                return {"ok": False, "reason": "budget-day"}
+            connection.execute(
+                "UPDATE model_calls SET outcome = 'failed' "
+                "WHERE outcome = 'started' AND called_at <= ?",
+                (moment - STALE_STARTED_SECONDS,),
+            )
+            connection.execute(
+                "DELETE FROM model_calls WHERE called_at <= ?",
+                (moment - MODEL_CALLS_RETENTION_SECONDS,),
+            )
+            cursor = connection.execute(
+                "INSERT INTO model_calls "
+                "(profile, role, called_at, outcome) VALUES (?, ?, ?, 'started')",
+                (profile, role, moment),
+            )
+            call_id = int(cursor.lastrowid)
+            connection.execute("COMMIT")
+        except Exception:
+            try:
+                connection.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    except sqlite3.Error:
+        return {"ok": False, "reason": "budget-unavailable"}
+    finally:
+        connection.close()
+    return {"ok": True, "call_id": call_id, "outcome": "started"}
+
+
+def finish_model_call(call_id, outcome, state_dir_override=None):
+    """Finish a reservation. ``cancelled`` removes a row that was never attempted."""
+    if not isinstance(call_id, int) or isinstance(call_id, bool) or call_id < 1:
+        return False
+    if outcome not in ("ok", "failed", "started", "cancelled"):
+        raise ValueError("invalid model call outcome")
+    connection = _budget_connect(state_dir_override)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            if outcome == "cancelled":
+                cursor = connection.execute(
+                    "DELETE FROM model_calls WHERE id = ?", (call_id,)
+                )
+            elif outcome == "started":
+                cursor = connection.execute(
+                    "UPDATE model_calls SET outcome = 'started' WHERE id = ?",
+                    (call_id,),
+                )
+            else:
+                cursor = connection.execute(
+                    "UPDATE model_calls SET outcome = ? WHERE id = ?",
+                    (outcome, call_id),
+                )
+            connection.execute("COMMIT")
+            return bool(cursor.rowcount)
+        except Exception:
+            try:
+                connection.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    finally:
+        connection.close()
 
 
 def preflight(

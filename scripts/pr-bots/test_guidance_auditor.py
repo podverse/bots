@@ -300,6 +300,34 @@ class ContradictionAndFrontmatterTest(unittest.TestCase):
                 ],
             )
 
+    def test_prefilter_returns_guidance_files_with_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "AGENTS.md").write_text(
+                "Run `scripts/gone.py`.\n", encoding="utf-8"
+            )
+            skill = root / ".agents" / "skills" / "abcdemo" / "SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text(
+                "---\nname: abcdemo\ndescription: Demo.\n---\n# Demo\n",
+                encoding="utf-8",
+            )
+            rules = root / ".cursor" / "rules"
+            rules.mkdir(parents=True)
+            (rules / "broken").symlink_to("../../llm/rules/missing")
+            files = [
+                "AGENTS.md",
+                ".agents/skills/abcdemo/SKILL.md",
+                ".cursor/rules/broken",
+            ]
+            result = role.prefilter(root, files)
+            self.assertEqual(set(result["paths"]), set(files))
+            kinds = {item["kind"] for item in result["evidence"]}
+            self.assertEqual(
+                kinds, {"stale-reference", "skill-frontmatter", "broken-symlink"}
+            )
+            self.assertEqual(role.prefilter(root, [])["paths"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

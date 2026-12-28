@@ -2,6 +2,7 @@
 
 import importlib.util
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -244,6 +245,48 @@ class RoutingTest(unittest.TestCase):
         self.assertIn("10 second", role.PROMPT)
         self.assertIn("never modify production source files", role.PROMPT.lower())
         self.assertIn("deduped GitHub issue", role.PROMPT)
+
+
+class PrefilterTest(unittest.TestCase):
+    def test_prefilter_bounds_no_history_pass_to_three_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for index in range(6):
+                (root / ("module" + str(index) + ".py")).write_text(
+                    "def value():\n    return 1\n", encoding="utf-8"
+                )
+            (root / "test_module.py").write_text(
+                "def test_value():\n    pass\n", encoding="utf-8"
+            )
+            files = [
+                "module" + str(index) + ".py" for index in range(6)
+            ] + ["test_module.py", "README.md"]
+            result = role.prefilter(root, files)
+        self.assertEqual(len(result["paths"]), 3)
+        self.assertTrue(all(path.endswith(".py") for path in result["paths"]))
+        self.assertTrue(
+            all(not path.startswith("test_") for path in result["paths"])
+        )
+        self.assertEqual(result["evidence"][0]["history"], False)
+        self.assertEqual(role.prefilter(root, [])["paths"], [])
+
+    def test_prefilter_uses_recent_history_when_available(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = [
+                "module" + str(index) + ".py" for index in range(6)
+            ]
+            for path in files:
+                (root / path).write_text("value = 1\n", encoding="utf-8")
+            result = role.prefilter(
+                root,
+                files,
+                recent_paths=["module5.py", "module4.py"],
+                coverage_scores={"module5.py": 0.1},
+            )
+        self.assertEqual(result["paths"][0], "module5.py")
+        self.assertLessEqual(len(result["paths"]), 5)
+        self.assertTrue(all(item["history"] for item in result["evidence"]))
 
 
 if __name__ == "__main__":

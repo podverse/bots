@@ -67,7 +67,11 @@
         "python3 scripts/pr-bots/test_guidance_auditor.py",
         "python3 scripts/pr-bots/test_ci_optimizer.py",
         "python3 scripts/pr-bots/test_dep_hygiene.py",
-        "python3 scripts/pr-bots/test_test_gaps.py"
+        "python3 scripts/pr-bots/test_test_gaps.py",
+        "python3 scripts/passive-queue/test_queue.py",
+        "python3 scripts/model-policy/test_model_policy.py",
+        "python3 scripts/test_triage_digest.py",
+        "python3 scripts/test_test_triage_sweep.py"
       ],
       "exclude_paths": []
     },

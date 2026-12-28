@@ -3,10 +3,12 @@
 import importlib.util
 import io
 import json
+import os
+import sys
 import tempfile
 import unittest
 import urllib.error
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -41,8 +43,13 @@ class TriageDigestRetryTest(unittest.TestCase):
         digest.CURSOR = root / "ntfy-cursor.json"
         digest.FAILURES = root / "ntfy-read-failures.json"
         digest.topic_url = lambda: "https://example.invalid/topic"
+        self.env_patch = mock.patch.dict(
+            os.environ, {"PASSIVE_QUEUE_BYPASS": "1"}, clear=False
+        )
+        self.env_patch.start()
 
     def tearDown(self):
+        self.env_patch.stop()
         digest.CURSOR = self.old_cursor
         digest.FAILURES = self.old_failures
         digest.topic_url = self.old_topic
@@ -172,6 +179,248 @@ class TriageHandoffProfileTest(unittest.TestCase):
             self.assertIn("- PodCrash | podverse-alpha | 2026-01-01", pod_text)
             self.assertIn("- OtherNamespace | other-alpha | 2026-01-01", pod_text)
             self.assertEqual(meta_text.count("CronJobFailed"), 1)
+
+
+class TriagePriorityBatchTest(unittest.TestCase):
+    GUARD = {
+        "ok": True,
+        "model": "opencode-go/hy4-flash",
+        "provider": "opencode-go",
+        "reasoning": "none",
+    }
+
+    def setUp(self):
+        self.reserve_patch = mock.patch.object(
+            digest.model_policy,
+            "reserve_model_call",
+            return_value={"ok": True, "call_id": 9},
+        )
+        self.reserve_mock = self.reserve_patch.start()
+        self.addCleanup(self.reserve_patch.stop)
+        self.finish_patch = mock.patch.object(
+            digest.model_policy, "finish_model_call"
+        )
+        self.finish_mock = self.finish_patch.start()
+        self.addCleanup(self.finish_patch.stop)
+
+    def fake_model(self, stdout, returncode=0):
+        seen = {}
+
+        def runner(args, **kwargs):
+            query = Path(args[args.index("--query-file") + 1])
+            seen["args"] = list(args)
+            seen["prompt"] = query.read_text(encoding="utf-8")
+            return mock.Mock(returncode=returncode, stdout=stdout, stderr="")
+
+        return runner, seen
+
+    def test_one_batched_call_for_multiple_alerts_with_hy4_policy(self):
+        runner, seen = self.fake_model("priority:high\npriority:low\n")
+        guard_checks = []
+
+        def preflight(profile, role):
+            guard_checks.append((profile, role))
+            return self.GUARD
+
+        result = digest.choose_priorities(
+            [
+                {"name": "AlertA", "namespace": "podverse-alpha"},
+                {"name": "AlertB", "namespace": "podverse-alpha"},
+            ],
+            runner=runner,
+            preflight=preflight,
+        )
+        self.assertEqual(
+            result, {"AlertA": "priority:high", "AlertB": "priority:low"}
+        )
+        self.assertEqual(
+            guard_checks, [("podverse-triage", "triage-priority")]
+        )
+        self.assertIn("opencode-go/hy4-flash", seen["args"])
+        self.assertIn("--provider", seen["args"])
+        self.assertEqual(
+            seen["args"][seen["args"].index("--reasoning") + 1], "none"
+        )
+        self.assertIn("AlertA", seen["prompt"])
+        self.assertIn("AlertB", seen["prompt"])
+        self.reserve_mock.assert_called_once_with(
+            "podverse-triage", "triage-priority"
+        )
+        self.finish_mock.assert_called_once_with(9, "ok")
+
+    def test_invalid_empty_and_failed_output_fall_back_to_medium(self):
+        for stdout, returncode, outcome in (
+            ("garbage text\n", 0, "ok"),
+            ("", 0, "ok"),
+            ("priority:high\n", 1, "failed"),
+        ):
+            with self.subTest(stdout=stdout, returncode=returncode):
+                self.finish_mock.reset_mock()
+                runner, _seen = self.fake_model(stdout, returncode=returncode)
+                result = digest.choose_priorities(
+                    [
+                        {"name": "AlertA", "namespace": "podverse-alpha"},
+                        {"name": "AlertB", "namespace": "podverse-alpha"},
+                    ],
+                    runner=runner,
+                    preflight=lambda profile, role: self.GUARD,
+                )
+                self.assertEqual(
+                    result,
+                    {
+                        "AlertA": "priority:medium",
+                        "AlertB": "priority:medium",
+                    },
+                )
+                self.finish_mock.assert_called_once_with(9, outcome)
+
+    def test_argo_app_degraded_is_never_low(self):
+        runner, _seen = self.fake_model("priority:low\npriority:low\n")
+        result = digest.choose_priorities(
+            [
+                {"name": "ArgoAppDegraded", "namespace": "podverse-alpha"},
+                {"name": "OtherAlert", "namespace": "podverse-alpha"},
+            ],
+            runner=runner,
+            preflight=lambda profile, role: self.GUARD,
+        )
+        self.assertEqual(
+            result,
+            {
+                "ArgoAppDegraded": "priority:medium",
+                "OtherAlert": "priority:low",
+            },
+        )
+
+    def test_no_new_alerts_or_no_targets_makes_zero_model_calls(self):
+        runner, _seen = self.fake_model("priority:high\n")
+        self.assertEqual(
+            digest.choose_priorities([], runner=runner), {}
+        )
+        self.assertEqual(
+            digest.priorities_for(
+                [
+                    "PodverseDeployWaitingOnMigration  podverse-alpha  2026-01-01",
+                    "ArgoAppDegraded  podverse-alpha  2026-01-01",
+                ],
+                "podverse-alpha",
+                runner=runner,
+            ),
+            {},
+        )
+        self.reserve_mock.assert_not_called()
+        self.finish_mock.assert_not_called()
+
+    def test_at_most_five_alerts_are_batched(self):
+        alerts = [
+            {"name": "Alert" + str(index), "namespace": "podverse-alpha"}
+            for index in range(6)
+        ]
+        runner, seen = self.fake_model(
+            "\n".join(["priority:medium"] * 5) + "\n"
+        )
+        result = digest.choose_priorities(
+            alerts,
+            runner=runner,
+            preflight=lambda profile, role: self.GUARD,
+        )
+        self.assertEqual(len(result), 5)
+        self.assertNotIn("Alert5", seen["prompt"])
+
+    def test_main_quietly_skips_on_usage_ceiling_without_advancing_cursor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old_cursor = digest.CURSOR
+            old_topic = digest.topic_url
+            old_fetch = digest.fetch_messages
+            old_digest = digest.digest
+            old_draft = digest.draft_namespace
+            old_record = digest._record_queue_skip
+            old_preflight = digest.model_policy.preflight
+            digest.CURSOR = root / "ntfy-cursor.json"
+            digest.topic_url = lambda: "https://example.invalid/topic"
+            digest.fetch_messages = lambda base, since: []
+            digest.digest = lambda messages, state: (
+                {"last_id": "1", "open": []},
+                ["AlertA  podverse-alpha  2026-01-01"],
+            )
+            digest.draft_namespace = lambda: "podverse-alpha"
+            digest._record_queue_skip = mock.Mock()
+            digest.model_policy.preflight = lambda profile, role: {
+                "ok": False,
+                "reason": "usage-weekly",
+            }
+            try:
+                with mock.patch.dict(
+                    os.environ, {"PASSIVE_QUEUE_BYPASS": "1"}, clear=False
+                ), mock.patch.object(digest.subprocess, "run") as run:
+                    out = io.StringIO()
+                    with redirect_stdout(out):
+                        code = digest.main([])
+                self.assertEqual(code, 0)
+                self.assertEqual(out.getvalue(), "")
+                self.assertFalse(digest.CURSOR.exists())
+                self.assertFalse(run.called)
+                digest._record_queue_skip.assert_called_once_with(
+                    "podverse-triage", "usage-weekly"
+                )
+            finally:
+                digest.model_policy.preflight = old_preflight
+                digest.CURSOR = old_cursor
+                digest.topic_url = old_topic
+                digest.fetch_messages = old_fetch
+                digest.digest = old_digest
+                digest.draft_namespace = old_draft
+                digest._record_queue_skip = old_record
+
+
+class TriageQueueIntegrationTest(unittest.TestCase):
+    def test_missing_queue_script_fails_closed_without_fetching(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PASSIVE_QUEUE_ACTIVE": "",
+                "PASSIVE_QUEUE_BYPASS": "",
+                "PASSIVE_QUEUE_SCRIPT": "",
+            },
+            clear=False,
+        ), mock.patch.object(digest, "fetch_messages") as fetch:
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = digest.main()
+        self.assertEqual(code, 2)
+        self.assertIn("passive queue is not configured", err.getvalue())
+        fetch.assert_not_called()
+
+    def test_reexecs_through_queue_with_triage_key_priority_and_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "queue.py"
+            script.write_text("# queue\n", encoding="utf-8")
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "PASSIVE_QUEUE_ACTIVE": "",
+                    "PASSIVE_QUEUE_BYPASS": "",
+                    "PASSIVE_QUEUE_SCRIPT": str(script),
+                },
+                clear=False,
+            ), mock.patch.object(
+                digest.subprocess,
+                "run",
+                return_value=mock.Mock(returncode=0),
+            ) as subprocess_run:
+                code = digest.main([])
+        self.assertEqual(code, 0)
+        command = subprocess_run.call_args.args[0]
+        self.assertEqual(command[:3], [sys.executable, str(script), "run"])
+        self.assertEqual(
+            command[command.index("--key") + 1], "podverse-triage"
+        )
+        self.assertEqual(command[command.index("--priority") + 1], "0")
+        self.assertEqual(command[command.index("--max-wait") + 1], "120")
+        self.assertIn("--", command)
+        self.assertEqual(command[command.index("--") + 1], sys.executable)
 
 
 if __name__ == "__main__":

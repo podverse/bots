@@ -123,6 +123,54 @@ class PrecheckTest(unittest.TestCase):
         self.assertIn("Never modify runtime source code", role.PROMPT)
         self.assertIn("deduped GitHub issue", role.PROMPT)
 
+    def test_prefilter_returns_only_files_with_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "src").mkdir()
+            (root / "apps" / "api").mkdir(parents=True)
+            (root / "docs" / "guide.md").write_text(
+                "# Guide\n[broken](missing.md)\n", encoding="utf-8"
+            )
+            (root / "docs" / "ok.md").write_text(
+                "# Ok\n[external](https://example.invalid)\n", encoding="utf-8"
+            )
+            (root / ".env.example").write_text("OLD_FLAG=1\n", encoding="utf-8")
+            (root / "src" / "config.ts").write_text(
+                "const value = process.env.NEW_FLAG;\n", encoding="utf-8"
+            )
+            (root / "apps" / "api" / "openapi.yml").write_text(
+                "paths:\n  /old:\n    get: {}\n", encoding="utf-8"
+            )
+            (root / "src" / "routes.js").write_text(
+                "router.get('/api/v1/new', handler);\n", encoding="utf-8"
+            )
+            files = [
+                "docs/guide.md",
+                "docs/ok.md",
+                ".env.example",
+                "src/config.ts",
+                "apps/api/openapi.yml",
+                "src/routes.js",
+            ]
+            result = role.prefilter(root, files)
+        self.assertEqual(
+            set(result["paths"]),
+            {"docs/guide.md", ".env.example", "apps/api/openapi.yml"},
+        )
+        kinds = {item["kind"] for item in result["evidence"]}
+        self.assertEqual(
+            kinds, {"broken-link", "env-key-diff", "openapi-route-diff"}
+        )
+
+    def test_prefilter_clean_docs_returns_no_candidates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "ok.md").write_text("# Ok\n", encoding="utf-8")
+            result = role.prefilter(root, ["docs/ok.md"])
+        self.assertEqual(result, {"paths": [], "evidence": []})
+
 
 if __name__ == "__main__":
     unittest.main()

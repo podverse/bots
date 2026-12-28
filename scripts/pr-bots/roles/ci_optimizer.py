@@ -23,6 +23,8 @@ import pr_bot_common as common  # noqa: E402
 
 ROLE = "ci-optimizer"
 MAX_CHANGED_FILES = 8
+PREFILTER_MAX_PATHS = 8
+PREFILTER_MAX_EVIDENCE = 50
 
 PROMPT = """You are the CI Optimizer passive maintenance bot.
 
@@ -845,6 +847,81 @@ def scan_repository(repo_dir, paths=None):
                     )
                 )
     return findings
+
+
+def prefilter(repo_dir, files):
+    """Return only CI/Docker/test-config files with deterministic findings."""
+    root = Path(repo_dir).resolve()
+    available = sorted(
+        {path for path in files or () if isinstance(path, str)}
+    )
+    file_set = set(available)
+    findings = scan_repository(root, paths=available)
+    for path in available:
+        if not _is_workflow_path(path):
+            continue
+        text = ""
+        try:
+            text = (root / path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        protected = is_protected_workflow(path, text)
+        for item in validate_workflow_text(path, text):
+            entry = dict(item)
+            if protected:
+                entry["protected"] = True
+            findings.append(entry)
+    candidates = []
+    evidence = []
+    seen_findings = set()
+    dockerfiles = [
+        path for path in available if _is_dockerfile_path(path)
+    ]
+    for item in findings:
+        path = item.get("path")
+        rule = item.get("rule") or item.get("issue") or ""
+        if not isinstance(path, str):
+            path = ""
+        target = path
+        if path not in file_set and path == DOCKERIGNORE_BASENAME and dockerfiles:
+            target = dockerfiles[0]
+        if target not in file_set:
+            continue
+        key = (
+            target,
+            rule,
+            str(item.get("line", "")),
+            str(item.get("detail", ""))[:200],
+        )
+        if key in seen_findings:
+            continue
+        seen_findings.add(key)
+        if target not in candidates:
+            candidates.append(target)
+        evidence.append(
+            {
+                "kind": "ci-finding",
+                "path": path,
+                "candidate": target,
+                "rule": str(rule)[:120],
+                "line": item.get("line"),
+                "detail": str(item.get("detail", ""))[:200],
+                "protected": bool(item.get("protected")),
+            }
+        )
+    selected = sorted(candidates)[:PREFILTER_MAX_PATHS]
+    if not selected:
+        return {"paths": [], "evidence": []}
+    selected_set = set(selected)
+    relevant = [
+        item
+        for item in evidence
+        if item.get("candidate") in selected_set or item.get("path") == DOCKERIGNORE_BASENAME
+    ]
+    return {
+        "paths": selected,
+        "evidence": relevant[:PREFILTER_MAX_EVIDENCE],
+    }
 
 
 def route_action(

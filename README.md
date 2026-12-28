@@ -94,6 +94,13 @@ Each app space has a General room, created with the space. Security notices for 
 
 One job per agent. A Podverse agent does not handle MetaBoost, and a MetaBoost agent does not handle Podverse. Triage does not run user testing.
 
+All scheduled passive model-calling jobs share one single-flight queue with bounded wait,
+bounded pending depth, deterministic pre-model candidate filters, smaller context caps,
+batched triage priority calls, local model-call budgets, and OpenCode Go usage ceilings.
+The design, operator installation, and quiet-skip behavior are in
+[docs/passive-queue.md](docs/passive-queue.md). Queue state and budgets stay on the
+operator's computer, never in this repository or a profile checkout.
+
 ## License
 
 [GNU AGPL-3.0](LICENSE), the same license as Podverse.

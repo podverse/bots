@@ -140,6 +140,11 @@ When writing a test reveals a problem:
 - Role module: `scripts/pr-bots/roles/test_gaps.py`.
 - Unit tests: `scripts/pr-bots/test_test_gaps.py` cover candidate selection,
   non-test-path rejection, flake-check enforcement, and bug-to-Issue escalation.
+- Pre-model gate: `prefilter` uses `select_candidates` with available recent or
+  coverage data and bounds a pass with no history to at most 3 candidate files
+  (at most 5 with history); clean slices skip without a model call. Context caps
+  are 8,000 bytes per file and 32,000 bytes total; queue, usage, and budget
+  controls are in [passive-queue.md](passive-queue.md).
 - Requires the shared harness in `scripts/pr-bots/` and the org-wide PR-bot
   governance guidance from `podverse/org-shared`.
 - Operator-only follow-up: provision the Element rooms and Hermes profiles,

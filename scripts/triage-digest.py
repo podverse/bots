@@ -11,6 +11,7 @@ records itself beside the cursor and exits 0 silently; the second consecutive
 failure exits 1 with a safe diagnostic. A successful read clears the record.
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -336,9 +337,58 @@ def record_handoff(name, namespace, when, profile=None):
 
 
 PRIORITIES = ("priority:high", "priority:medium", "priority:low")
+DEFAULT_PRIORITY = "priority:medium"
 HERMES = "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/bin/hermes"
 DEPLOY_WAIT = "PodverseDeployWaitingOnMigration"
 PRIORITY_ROLE = "triage-priority"
+
+
+class QuietSkip(Exception):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _record_queue_skip(key, reason):
+    if (
+        os.environ.get("PASSIVE_QUEUE_ACTIVE", "") != "1"
+        and not os.environ.get("PASSIVE_QUEUE_DIR", "").strip()
+    ):
+        return
+    script = os.environ.get("PASSIVE_QUEUE_SCRIPT", "").strip()
+    here = Path(__file__).resolve()
+    candidates = []
+    if script:
+        candidates.append(Path(script).expanduser())
+    candidates.extend(
+        [
+            here.parent / "queue.py",
+            here.parent / "passive-queue" / "queue.py",
+            Path.home() / ".hermes" / "passive-queue" / "queue.py",
+        ]
+    )
+    path = next((item for item in candidates if item.is_file()), None)
+    if path is None:
+        return
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "podverse_passive_queue", str(path)
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.record_skip(
+            reason,
+            key=key,
+            state_dir_override=os.environ.get("PASSIVE_QUEUE_DIR") or None,
+        )
+    except Exception:
+        pass
+
+
+def _quiet_model_reason(reason):
+    return isinstance(reason, str) and reason.startswith(
+        ("usage-", "go-", "budget-")
+    )
 
 
 def choose_priority(alert_name, runner=None, preflight=None):
@@ -412,6 +462,205 @@ def choose_priority(alert_name, runner=None, preflight=None):
     return ""
 
 
+def _build_priority_prompt(alerts):
+    lines = []
+    for index, item in enumerate(alerts, 1):
+        lines.append(
+            f"{index}. Alert: {item['name'][:120]}\n"
+            f"   Namespace: {item['namespace'][:120]}"
+        )
+    never_low = ""
+    if any(item["name"] == "ArgoAppDegraded" for item in alerts):
+        never_low = "ArgoAppDegraded is never priority:low. Do not propose silencing it.\n"
+    return (
+        "You classify Podverse alpha alerts. Reply with exactly one priority token "
+        "for each alert in order, one token per line, and no other text.\n"
+        "Allowed tokens:\npriority:high\npriority:medium\npriority:low\n\n"
+        "high means the workload is stuck and will not recover on its own.\n"
+        "medium means it is worth fixing this week.\n"
+        "low means the system is behaving and the alert should be retuned.\n"
+        "PodverseDeployWaitingOnMigration is not a fault.\n"
+        f"{never_low}\n"
+        "Do not use tools. Do not explain. Do not quote logs. Do not file an issue.\n"
+        "A namespace-wide pod count is not this alert. Do not infer one.\n\n"
+        + "\n".join(lines)
+        + "\n"
+    )
+
+
+def _normalize_priority_token(token):
+    if not isinstance(token, str):
+        return ""
+    value = token.strip().lower()
+    if value in ("high", "medium", "low"):
+        value = "priority:" + value
+    return value if value in PRIORITIES else ""
+
+
+def _enforce_priority_rules(tokens, alerts):
+    for item in alerts:
+        name = item["name"]
+        if name == "ArgoAppDegraded" and tokens.get(name) == "priority:low":
+            tokens[name] = DEFAULT_PRIORITY
+    return tokens
+
+
+def _parse_priorities(output, alerts):
+    fallback = {item["name"]: DEFAULT_PRIORITY for item in alerts}
+    text = "\n".join(
+        line
+        for line in (output or "").splitlines()
+        if not line.strip().startswith("session_id:")
+    ).strip()
+    if not text:
+        return fallback
+    start = text.find("{")
+    if start >= 0:
+        try:
+            value, _ = json.JSONDecoder().raw_decode(text[start:])
+        except ValueError:
+            value = None
+        if isinstance(value, dict):
+            parsed = {}
+            for item in alerts:
+                raw = value.get(item["name"])
+                if raw is None:
+                    for key, candidate in value.items():
+                        if str(key).strip() == item["name"]:
+                            raw = candidate
+                            break
+                token = _normalize_priority_token(raw)
+                if not token:
+                    return fallback
+                parsed[item["name"]] = token
+            return _enforce_priority_rules(parsed, alerts)
+    tokens = re.findall(r"priority:(?:high|medium|low)", text, re.IGNORECASE)
+    if len(tokens) != len(alerts):
+        return fallback
+    parsed = {}
+    for item, raw in zip(alerts, tokens):
+        token = _normalize_priority_token(raw)
+        if not token:
+            return fallback
+        parsed[item["name"]] = token
+    return _enforce_priority_rules(parsed, alerts)
+
+
+def _invoke_priority_model(prompt, model, provider, reasoning, runner=None, timeout=40):
+    path = None
+    try:
+        import tempfile
+        handle = tempfile.NamedTemporaryFile(
+            "w", prefix="triage-priority-", suffix=".txt", delete=False
+        )
+        path = Path(handle.name)
+        handle.write(prompt)
+        handle.close()
+        path.chmod(0o600)
+        run = runner or subprocess.run
+        done = run(
+            [
+                HERMES,
+                "-p",
+                triage_profile(),
+                "chat",
+                "-m",
+                model,
+                "--provider",
+                provider,
+                "--reasoning",
+                reasoning,
+                "-Q",
+                "--oneshot",
+                "--ignore-rules",
+                "--max-turns",
+                "1",
+                "--run-budget",
+                "25",
+                "--source",
+                "tool",
+                "--query-file",
+                str(path),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        if path is not None:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    if done.returncode != 0:
+        return None
+    return done.stdout
+
+
+def choose_priorities(alerts, runner=None, preflight=None):
+    """One batched model call for up to five alert priorities with safe fallback."""
+    targets = [
+        item
+        for item in alerts
+        if isinstance(item, dict)
+        and item.get("name")
+        and "://" not in item["name"]
+        and item["name"] != DEPLOY_WAIT
+    ][:5]
+    if not targets:
+        return {}
+    fallback = {item["name"]: DEFAULT_PRIORITY for item in targets}
+    if runner is None and not Path(HERMES).is_file():
+        return fallback
+    profile = triage_profile()
+    checker = preflight or model_policy.preflight
+    try:
+        guard = checker(profile, PRIORITY_ROLE)
+    except Exception:
+        guard = {"ok": False, "reason": "policy-error"}
+    if not isinstance(guard, dict) or not guard.get("ok"):
+        reason = guard.get("reason") if isinstance(guard, dict) else None
+        reason = reason if isinstance(reason, str) and reason else "policy-error"
+        if _quiet_model_reason(reason):
+            raise QuietSkip(reason)
+        return fallback
+    model = guard.get("model")
+    provider = guard.get("provider")
+    reasoning = guard.get("reasoning")
+    if not all(
+        isinstance(value, str) and value for value in (model, provider, reasoning)
+    ):
+        return fallback
+    try:
+        reservation = model_policy.reserve_model_call(profile, PRIORITY_ROLE)
+    except Exception:
+        reservation = {"ok": False, "reason": "budget-unavailable"}
+    if not isinstance(reservation, dict) or not reservation.get("ok"):
+        reason = (
+            reservation.get("reason")
+            if isinstance(reservation, dict)
+            else "budget-unavailable"
+        )
+        raise QuietSkip(reason or "budget-unavailable")
+    call_id = reservation.get("call_id")
+    prompt = _build_priority_prompt(targets)
+    try:
+        output = _invoke_priority_model(
+            prompt, model, provider, reasoning, runner=runner
+        )
+    except BaseException:
+        model_policy.finish_model_call(call_id, "failed")
+        raise
+    if output is None:
+        model_policy.finish_model_call(call_id, "failed")
+        return fallback
+    model_policy.finish_model_call(call_id, "ok")
+    return _parse_priorities(output, targets)
+
+
 def same_batch_wait(lines, namespace):
     for line in lines:
         parts = line.split("  ")
@@ -420,11 +669,12 @@ def same_batch_wait(lines, namespace):
     return False
 
 
-def priorities_for(lines, namespace):
+def priorities_for(lines, namespace, runner=None, preflight=None):
     if not namespace:
         return {}
     waiting = same_batch_wait(lines, namespace)
-    chosen = {}
+    alerts = []
+    seen = set()
     for line in lines:
         parts = line.split("  ")
         if len(parts) < 2 or parts[1] != namespace:
@@ -432,12 +682,15 @@ def priorities_for(lines, namespace):
         name = parts[0]
         if name == DEPLOY_WAIT or (name == "ArgoAppDegraded" and waiting):
             continue
-        if len(chosen) >= 5:
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        alerts.append({"name": name, "namespace": namespace})
+        if len(alerts) >= 5:
             break
-        token = choose_priority(name)
-        if token:
-            chosen[name] = token
-    return chosen
+    if not alerts:
+        return {}
+    return choose_priorities(alerts, runner=runner, preflight=preflight)
 
 
 def with_drafts(lines, namespace, priorities=None):
@@ -577,7 +830,56 @@ def save_cursor(state):
     temporary.replace(CURSOR)
 
 
-def main():
+def passive_queue_key():
+    profile = triage_profile()
+    if profile == "metaboost-triage":
+        return "metaboost-triage"
+    if profile == "podverse-triage":
+        return "podverse-triage"
+    return "metaboost-triage" if profile.startswith("metaboost-") else "podverse-triage"
+
+
+def ensure_passive_queue(argv=None):
+    """Re-exec through the shared queue unless already inside it."""
+    if os.environ.get("PASSIVE_QUEUE_ACTIVE", "") == "1":
+        return None
+    if os.environ.get("PASSIVE_QUEUE_BYPASS", "") == "1":
+        return None
+    script = os.environ.get("PASSIVE_QUEUE_SCRIPT", "").strip()
+    if not script:
+        print("REFUSED: passive queue is not configured", file=sys.stderr)
+        return 2
+    path = Path(script).expanduser()
+    if not path.is_file():
+        print("REFUSED: passive queue script is missing", file=sys.stderr)
+        return 2
+    command = [
+        sys.executable,
+        str(path),
+        "run",
+        "--key",
+        passive_queue_key(),
+        "--priority",
+        "0",
+        "--max-wait",
+        "120",
+        "--",
+        sys.executable,
+        str(Path(__file__).resolve()),
+        *list(sys.argv[1:] if argv is None else argv),
+    ]
+    try:
+        done = subprocess.run(command, check=False)
+    except OSError:
+        print("REFUSED: passive queue could not start", file=sys.stderr)
+        return 2
+    return done.returncode
+
+
+def main(argv=None):
+    queued = ensure_passive_queue(argv)
+    if queued is not None:
+        return queued
     raw = topic_url()
     if not raw:
         print("NTFY_TOPIC_URL is not set", file=sys.stderr)
@@ -604,10 +906,17 @@ def main():
         return 1
     _clear_failures()
     new_state, lines = digest(messages, state)
-    save_cursor(new_state)
+    priorities = {}
+    namespace = ""
     if lines:
         namespace = draft_namespace()
-        priorities = priorities_for(lines, namespace)
+        try:
+            priorities = priorities_for(lines, namespace)
+        except QuietSkip as exc:
+            _record_queue_skip(passive_queue_key(), exc.reason)
+            return 0
+    save_cursor(new_state)
+    if lines:
         print("\n".join(apply_filing(with_drafts(lines, namespace, priorities))))
     return 0
 

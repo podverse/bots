@@ -19,6 +19,8 @@ import pr_bot_common as common  # noqa: E402
 
 ROLE = "security-scanner"
 MAX_CHANGED_FILES = 8
+PREFILTER_MAX_PATHS = 8
+PREFILTER_MAX_EVIDENCE = 50
 
 # Ordered highest-risk first within a path; weights sum when a path matches
 # multiple categories so auth/workflow/redaction files sort ahead of generic code.
@@ -478,6 +480,85 @@ def _is_safe_hardening_patch(decision, changed_paths):
             continue
         return False
     return True
+
+
+def _is_workflow_path(path):
+    parts = str(path or "").split("/")
+    return (
+        len(parts) >= 3
+        and parts[0] == ".github"
+        and parts[1] == "workflows"
+        and parts[-1].lower().endswith((".yml", ".yaml"))
+    )
+
+
+def prefilter(repo_dir, files):
+    """Return flagged workflow hardening files plus risk-weighted candidates."""
+    root = Path(repo_dir).resolve()
+    available = sorted(
+        {path for path in files or () if isinstance(path, str)}
+    )
+    file_set = set(available)
+    candidates = []
+    evidence = []
+    workflow_files = [path for path in available if _is_workflow_path(path)]
+    for path in workflow_files:
+        try:
+            text = (root / path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        findings = check_workflow_hardening(path, text)
+        if not findings:
+            continue
+        if path in file_set and path not in candidates:
+            candidates.append(path)
+        for finding in findings:
+            evidence.append(
+                {
+                    "kind": "workflow-hardening",
+                    "path": path,
+                    "type": str(finding.get("type", ""))[:120],
+                    "line": finding.get("line"),
+                    "uses": str(finding.get("uses", ""))[:240],
+                    "ref": str(finding.get("ref", ""))[:240],
+                }
+            )
+    remaining = max(0, PREFILTER_MAX_PATHS - len(candidates))
+    non_workflows = [
+        path for path in available if path not in set(workflow_files)
+    ]
+    selected = (
+        select_candidates(non_workflows, limit=remaining)
+        if remaining > 0
+        else []
+    )
+    for path in selected:
+        if path not in file_set:
+            continue
+        if path in candidates or risk_weight(path) <= 0:
+            continue
+        candidates.append(path)
+        evidence.append(
+            {
+                "kind": "risk-candidate",
+                "path": path,
+                "categories": risk_categories(path),
+                "risk_weight": risk_weight(path),
+            }
+        )
+        if len(candidates) >= PREFILTER_MAX_PATHS:
+            break
+    selected_paths = candidates[:PREFILTER_MAX_PATHS]
+    if not selected_paths:
+        return {"paths": [], "evidence": []}
+    selected_set = set(selected_paths)
+    relevant = [
+        item for item in evidence if item.get("path") in selected_set
+    ]
+    return {
+        "paths": selected_paths,
+        "evidence": relevant[:PREFILTER_MAX_EVIDENCE],
+    }
 
 
 def validate_patch(decision, changed_paths):

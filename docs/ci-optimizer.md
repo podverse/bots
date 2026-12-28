@@ -169,5 +169,10 @@ Rejected:
   OIDC/deploy-workflow blocking, SHA-pin enforcement, anti-pattern detection,
   gate weakening, path guardrails, YAML/actionlint validation, and PR-vs-issue
   routing.
+- Pre-model gate: `prefilter` returns only workflow/Dockerfile/test-config files
+  with deterministic findings (at most 8 candidates); clean slices skip without
+  a model call. Context caps are 8,000 bytes per file and 32,000 bytes total;
+  queue, usage, and budget controls are in
+  [passive-queue.md](passive-queue.md).
 - Requires the shared harness in `scripts/pr-bots/` and the org-wide PR-bot
   governance guidance (`podverse/org-shared` PR #165).

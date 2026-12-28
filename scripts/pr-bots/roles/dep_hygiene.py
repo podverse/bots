@@ -21,6 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pr_bot_common as common  # noqa: E402
 
 ROLE = "dep-hygiene"
+PREFILTER_MAX_PATHS = 8
+PREFILTER_MAX_PACKAGE_FILES = 4
+PREFILTER_MAX_EVIDENCE = 50
 ORG_SHARED_URL = "https://github.com/podverse/org-shared.git"
 ORG_SHARED_REF = "refs/heads/main"
 ORG_SHARED_RELATIVE_LINK = "llm/link-into-consumer.sh"
@@ -1167,6 +1170,113 @@ def validate_verification_config(
             "dependency verification checks missing: " + ", ".join(missing)
         )
     return commands
+
+
+def prefilter(repo_dir, files):
+    """Return manifests/pointers with deterministic dependency-hygiene findings."""
+    root = Path(repo_dir).resolve()
+    available = sorted(
+        {path for path in files or () if isinstance(path, str)}
+    )
+    file_set = set(available)
+    candidates = []
+    evidence = []
+
+    def add_candidate(path):
+        if path in file_set and path not in candidates:
+            candidates.append(path)
+
+    lag = None
+    try:
+        lag = detect_org_shared_lag(root)
+    except common.BotRefusal:
+        lag = None
+    if isinstance(lag, dict) and lag.get("behind"):
+        pointer = lag.get("submodule_path") or "org-shared"
+        for candidate in (pointer, ".gitmodules"):
+            if candidate in file_set:
+                add_candidate(candidate)
+        evidence.append(
+            {
+                "kind": "org-shared-lag",
+                "status": str(lag.get("status", ""))[:40],
+                "submodule_path": str(pointer)[:200],
+                "recorded": str(lag.get("recorded", ""))[:80],
+                "upstream": str(lag.get("upstream", ""))[:80],
+            }
+        )
+
+    package_files = [
+        path
+        for path in available
+        if path.rsplit("/", 1)[-1] == "package.json"
+    ]
+    for package_file in package_files[:PREFILTER_MAX_PACKAGE_FILES]:
+        try:
+            result = analyze_unused_dependencies(
+                root, package_json=package_file
+            )
+        except common.BotRefusal:
+            continue
+        if result.get("unused"):
+            add_candidate(package_file)
+            evidence.append(
+                {
+                    "kind": "unused-dependencies",
+                    "file": package_file,
+                    "unused": sorted(result["unused"])[:50],
+                    "guarded_count": len(result.get("guarded") or {}),
+                }
+            )
+
+    packages = discover_workspace_packages(root)
+    if packages:
+        try:
+            graph = build_tier_graph(root, packages=packages)
+        except common.BotRefusal:
+            graph = {"violations": []}
+        violations = graph.get("violations") or []
+        if violations:
+            manifest_by_name = {
+                package["name"]: package["manifest"] for package in packages
+            }
+            for violation in violations:
+                for name in (violation.get("from"), violation.get("to")):
+                    manifest = manifest_by_name.get(name)
+                    if manifest:
+                        add_candidate(manifest)
+            evidence.append(
+                {
+                    "kind": "tier-violations",
+                    "violations": violations[:20],
+                }
+            )
+
+    selected = sorted(candidates)[:PREFILTER_MAX_PATHS]
+    if not selected:
+        return {"paths": [], "evidence": []}
+    if packages:
+        evidence.append(
+            {
+                "kind": "workspace-packages",
+                "count": len(packages),
+                "manifests": [
+                    package["manifest"] for package in packages[:20]
+                ],
+            }
+        )
+    selected_set = set(selected)
+    relevant = [
+        item
+        for item in evidence
+        if item.get("file") in selected_set
+        or item.get("kind")
+        in ("org-shared-lag", "tier-violations", "workspace-packages")
+    ]
+    return {
+        "paths": selected,
+        "evidence": relevant[:PREFILTER_MAX_EVIDENCE],
+    }
 
 
 def _default_check_runner(command, cwd):

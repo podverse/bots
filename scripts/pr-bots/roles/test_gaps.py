@@ -20,6 +20,8 @@ import pr_bot_common as common  # noqa: E402
 
 ROLE = "test-gaps"
 MAX_CHANGED_FILES = 8
+PREFILTER_MAX_PATHS = 3
+PREFILTER_MAX_PATHS_WITH_HISTORY = 5
 FLAKE_RUNS = 2
 TEST_TIMEOUT_SECONDS = 10
 
@@ -163,6 +165,87 @@ def select_candidates(
     if limit is not None and limit >= 0:
         return candidates[:limit]
     return candidates
+
+
+def _recent_paths_from_git(repo_dir):
+    try:
+        count = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-list", "--count", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if count.returncode != 0:
+            return [], False
+        try:
+            commits = int(count.stdout.strip())
+        except ValueError:
+            commits = 0
+        if commits < 2:
+            return [], False
+        log = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_dir),
+                "log",
+                "--name-only",
+                "--pretty=format:",
+                "-n",
+                "20",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if log.returncode != 0:
+            return [], False
+        recent = []
+        seen = set()
+        for line in log.stdout.splitlines():
+            path = line.strip()
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            recent.append(path)
+        return recent, bool(recent)
+    except (OSError, subprocess.TimeoutExpired):
+        return [], False
+
+
+def prefilter(repo_dir, files, recent_paths=None, coverage_scores=None):
+    """Select bounded test-gap candidates, limiting no-history passes to three."""
+    available = [path for path in files or () if isinstance(path, str)]
+    if recent_paths is None:
+        recent_paths, has_history = _recent_paths_from_git(repo_dir)
+        if coverage_scores:
+            has_history = True
+    else:
+        has_history = bool(recent_paths or coverage_scores)
+    limit = (
+        PREFILTER_MAX_PATHS_WITH_HISTORY
+        if has_history
+        else PREFILTER_MAX_PATHS
+    )
+    candidates = select_candidates(
+        available,
+        recent_paths=recent_paths or (),
+        coverage_scores=coverage_scores,
+        limit=limit,
+    )
+    if not candidates:
+        return {"paths": [], "evidence": []}
+    evidence = [
+        {
+            "kind": "test-gap-candidate",
+            "path": path,
+            "history": bool(has_history),
+        }
+        for path in candidates
+    ]
+    return {"paths": candidates, "evidence": evidence}
 
 
 def run_flake_check(

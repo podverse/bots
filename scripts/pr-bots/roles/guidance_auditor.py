@@ -20,6 +20,8 @@ import pr_bot_common as common  # noqa: E402
 
 ROLE = "guidance-auditor"
 MAX_CHANGED_FILES = 12
+PREFILTER_MAX_PATHS = 8
+PREFILTER_MAX_EVIDENCE = 50
 
 PROMPT = """You are the Guidance Auditor passive maintenance bot.
 
@@ -805,3 +807,69 @@ def check_guidance_symlinks(repo_dir):
                     {"file": rel, "target": target, "issue": "broken-symlink"}
                 )
     return issues
+
+
+def prefilter(repo_dir, files):
+    """Return only guidance files with deterministic stale/frontmatter findings."""
+    root = Path(repo_dir).resolve()
+    available = sorted(
+        {path for path in files or () if isinstance(path, str)}
+    )
+    file_set = set(available)
+    candidates = []
+    evidence = []
+
+    def add_candidate(path):
+        if path in file_set and path not in candidates:
+            candidates.append(path)
+
+    for item in check_stale_references(root, paths=available):
+        path = item.get("file")
+        if path in file_set:
+            add_candidate(path)
+            evidence.append(
+                {
+                    "kind": "stale-reference",
+                    "file": path,
+                    "line": item.get("line"),
+                    "target": str(item.get("target", ""))[:240],
+                    "reference_kind": item.get("kind", "path"),
+                }
+            )
+
+    for item in check_skill_frontmatter(root, paths=available):
+        path = item.get("file")
+        if path in file_set:
+            add_candidate(path)
+            evidence.append(
+                {
+                    "kind": "skill-frontmatter",
+                    "file": path,
+                    "issue": str(item.get("issue", ""))[:120],
+                }
+            )
+
+    for item in check_guidance_symlinks(root):
+        path = item.get("file")
+        if path in file_set:
+            add_candidate(path)
+            evidence.append(
+                {
+                    "kind": "broken-symlink",
+                    "file": path,
+                    "target": str(item.get("target", ""))[:240],
+                    "issue": str(item.get("issue", ""))[:120],
+                }
+            )
+
+    selected = sorted(candidates)[:PREFILTER_MAX_PATHS]
+    if not selected:
+        return {"paths": [], "evidence": []}
+    selected_set = set(selected)
+    relevant = [
+        item for item in evidence if item.get("file") in selected_set
+    ]
+    return {
+        "paths": selected,
+        "evidence": relevant[:PREFILTER_MAX_EVIDENCE],
+    }
