@@ -67,14 +67,26 @@ state in `podverse/bots`.
 ## Handoff
 
 - **Done:** Assessment captured; label/cap policy and skip behavior planned.
-- **Next agent work:** Implement `01-label-cap-gating.md`, then
-  `02-pre-model-skip-dedupe.md`; follow `plan-completion` on merge.
-- **Operator decisions:** Confirm the repo-wide default cap of 3 open bot PRs
-  per repository (per-role default stays 3 and is secondary); site files can
-  override per repo.
+  Phases 01 and 02 were implemented and merged via PR #51 into `main`
+  (`feature/pr-bot-cap-labels`). The model-policy guard work (#43) merged via
+  PRs #52 and #54, and the passive queue/token budgets plan (#44) merged via
+  PR #53. PR #46 remains the draft plan-only record and was not merged.
+- **Next agent work:** The `podverse/org-shared`
+  `llm/skills/org-pr-bots/SKILL.md` throttling follow-up from #51 is still
+  **open**. Remote org-shared `main` still says "At most 3 open PRs per bot per
+  repository" and does not mention the repo-wide cap, `pr-bot` /
+  `pr-bot:<role>` labels, or quiet cap and existing-branch skips. Update it in a
+  separate PR into org-shared `main`. PR-bot scheduling remains gated by #42
+  room/credential setup; #43 and #44 are merged.
+- **Operator decisions:** The repo-wide default cap of 3 open bot PRs per
+  repository and per-role default of 3 are implemented and merged; site entries
+  can override both per repo. Confirm if different repository defaults are
+  wanted.
 - **Operator actions:** Ensure the shared GitHub App has Issues write so it can
   create/apply labels; confirm labels `pr-bot` and `pr-bot:<role>` are created
-  by onboarding or let the publish layer create them; no schedules need
-  changing for this plan alone.
-- **Open questions and blockers:** None for code; scheduling still depends on
-  #42, #43, and #44.
+  by onboarding or let the publish layer create them. Remove merged worktrees
+  `podverse-bots_feature_pr_bot_cap_labels` and
+  `podverse-bots_feature_passive_bot_queue` when no longer needed. PR #46 can be
+  closed by the operator if no further plan edits are needed.
+- **Open questions and blockers:** The org-shared skill wording update remains
+  open (separate PR); PR-bot scheduling still depends on #42.
