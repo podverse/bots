@@ -19,6 +19,7 @@ import pr_bot_common as common  # noqa: E402
 
 ROLE = "code-cleaner"
 MAX_CHANGED_FILES = 8
+PREFILTER_MAX_PATHS = 3
 
 ROLE_DENY_PATTERNS = (
     "package.json",
@@ -149,6 +150,25 @@ def route_action(
     if operator_choice or confidence in ("high", "medium"):
         return "issue"
     return "skip"
+
+
+def prefilter(repo_dir, files):
+    """Return a small deterministic cleanup slice, or none for an empty slice.
+
+    Code Cleaner has no deterministic detector for readability issues, so it
+    bounds each pass to at most three allowed candidate files and lets rotation
+    sweep the rest over time.
+    """
+    candidates = select_candidates(
+        [path for path in files or () if isinstance(path, str)],
+        limit=PREFILTER_MAX_PATHS,
+    )
+    if not candidates:
+        return {"paths": [], "evidence": []}
+    evidence = [
+        {"kind": "cleanup-candidate", "path": path} for path in candidates
+    ]
+    return {"paths": candidates, "evidence": evidence}
 
 
 def validate_patch(decision, changed_paths):

@@ -50,6 +50,14 @@ class CandidateSelectionTest(unittest.TestCase):
         paths = ["src/a.py", "src/b.py", "src/c.py"]
         self.assertEqual(role.select_candidates(paths, limit=2), ["src/a.py", "src/b.py"])
 
+    def test_prefilter_caps_candidates_and_skips_empty_slices(self):
+        paths = ["src/e.py", "src/a.py", "src/c.py", "src/b.py", "src/d.py"]
+        result = role.prefilter("/tmp", paths)
+        self.assertEqual(len(result["paths"]), 3)
+        self.assertEqual(len(result["evidence"]), 3)
+        self.assertTrue(set(result["paths"]).issubset(set(paths)))
+        self.assertEqual(role.prefilter("/tmp", [])["paths"], [])
+
 
 class GuardrailTest(unittest.TestCase):
     def test_accepts_small_safe_cleanup(self):

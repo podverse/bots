@@ -1,8 +1,11 @@
 """Tests for the CI test-triage sweep runner."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -150,10 +153,9 @@ class SweepTest(unittest.TestCase):
                 sweep.model_policy,
                 "preflight",
                 return_value={"ok": False, "reason": "usage-weekly"},
-            ):
-                with self.assertRaises(sweep.Refuse) as caught:
-                    sweep.run_sweep()
-            self.assertIn("usage-weekly", str(caught.exception))
+            ), mock.patch.object(sweep, "_record_queue_skip") as record:
+                self.assertEqual(sweep.run_sweep(), [])
+            record.assert_called_once_with(sweep.PROFILE, "usage-weekly")
             self.assertEqual(len(calls), 1)
             self.assertFalse(any(call[0] == sweep.HERMES for call in calls))
             self.assertFalse((root / "decisions.json").exists())
@@ -221,7 +223,11 @@ class SweepTest(unittest.TestCase):
                     "reasoning": "high",
                     "provider": "opencode-go",
                 },
-            ):
+            ), mock.patch.object(
+                sweep.model_policy,
+                "reserve_model_call",
+                return_value={"ok": True, "call_id": 3},
+            ), mock.patch.object(sweep.model_policy, "finish_model_call") as finish:
                 lines = sweep.run_sweep()
             decision_path = root / "decisions.json"
             self.assertTrue(decision_path.is_file())
@@ -230,6 +236,7 @@ class SweepTest(unittest.TestCase):
             self.assertEqual(saved["decisions"][0]["action"], "file")
             self.assertIn("Issues opened (1):", "\n".join(lines))
             self.assertEqual(len(calls), 4)
+            finish.assert_called_once_with(3, "ok")
             hermes_args = [call for call in calls if call[0] == sweep.HERMES][0]
             self.assertEqual(
                 hermes_args[hermes_args.index("-m") + 1],
@@ -237,6 +244,194 @@ class SweepTest(unittest.TestCase):
             )
             self.assertEqual(hermes_args[hermes_args.index("--provider") + 1], "opencode-go")
             self.assertEqual(hermes_args[hermes_args.index("--reasoning") + 1], "high")
+
+    def test_default_cap_is_20_between_1_and_100(self):
+        self.assertEqual(sweep.DEFAULT_MAX_ITEMS, 20)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TEST_TRIAGE_MAX_ITEMS", None)
+            self.assertEqual(sweep._max_items(), 20)
+            os.environ["TEST_TRIAGE_MAX_ITEMS"] = "5"
+            self.assertEqual(sweep._max_items(), 5)
+            for bad in ("0", "101", "-1", "not-a-number"):
+                os.environ["TEST_TRIAGE_MAX_ITEMS"] = bad
+                with self.assertRaises(sweep.Refuse):
+                    sweep._max_items()
+
+    def test_no_pending_items_makes_no_model_or_gate_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state.json"
+            site = root / "site.json"
+            digest_out = json.dumps(
+                {"kind": "sweep", "runs_examined": 2, "pending": 0}
+            )
+            with mock.patch.object(sweep, "_bin_dir", return_value=root), \
+                mock.patch.object(sweep, "_paths", return_value=(site, state)), \
+                mock.patch.object(
+                    sweep.subprocess,
+                    "run",
+                    return_value=mock.Mock(
+                        returncode=0, stdout=digest_out, stderr=""
+                    ),
+                ), mock.patch.object(sweep.model_policy, "preflight") as preflight, \
+                mock.patch.object(sweep.model_policy, "reserve_model_call") as reserve, \
+                mock.patch.object(sweep, "_query_model") as query:
+                self.assertEqual(sweep.run_sweep(), [])
+            preflight.assert_not_called()
+            reserve.assert_not_called()
+            query.assert_not_called()
+
+    def test_large_digest_sends_at_most_20_oldest_items(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state.json"
+            site = root / "site.json"
+            lines = [
+                json.dumps({"kind": "sweep", "runs_examined": 25, "pending": 25})
+            ]
+            for index in range(25):
+                lines.append(
+                    json.dumps(
+                        {
+                            "kind": "failure",
+                            "fingerprint": "test-failure/web/home/%06d" % index,
+                            "run_id": str(100 + index),
+                        }
+                    )
+                )
+            digest_out = "\n".join(lines)
+            captured = {}
+
+            def fake_query(items, **kwargs):
+                captured["items"] = list(items)
+                return [
+                    {"action": "skip", "fingerprint": item["fingerprint"]}
+                    for item in items
+                ]
+
+            with mock.patch.object(sweep, "_bin_dir", return_value=root), \
+                mock.patch.object(sweep, "_paths", return_value=(site, state)), \
+                mock.patch.object(
+                    sweep.subprocess,
+                    "run",
+                    return_value=mock.Mock(
+                        returncode=0, stdout=digest_out, stderr=""
+                    ),
+                ), mock.patch.object(
+                    sweep.model_policy,
+                    "preflight",
+                    return_value={
+                        "ok": True,
+                        "model": "opencode-go/deepseek-v4.1-flash",
+                        "reasoning": "high",
+                        "provider": "opencode-go",
+                    },
+                ), mock.patch.object(
+                    sweep.model_policy,
+                    "reserve_model_call",
+                    return_value={"ok": True, "call_id": 1},
+                ), mock.patch.object(sweep.model_policy, "finish_model_call"), \
+                mock.patch.object(sweep, "_query_model", side_effect=fake_query), \
+                mock.patch.object(sweep, "_run_script", return_value=[]), \
+                mock.patch.object(sweep, "_write_decisions", return_value=root / "decisions.json"), \
+                mock.patch.dict(
+                    os.environ, {"TEST_TRIAGE_MAX_ITEMS": ""}, clear=False
+                ):
+                sweep.run_sweep()
+            self.assertEqual(len(captured["items"]), 20)
+            self.assertEqual(
+                captured["items"][0]["fingerprint"],
+                "test-failure/web/home/000000",
+            )
+            self.assertEqual(
+                captured["items"][-1]["fingerprint"],
+                "test-failure/web/home/000019",
+            )
+
+    def test_budget_ceiling_blocks_silently_without_model_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state.json"
+            site = root / "site.json"
+            digest_out = "\n".join(
+                [
+                    json.dumps({"kind": "sweep", "runs_examined": 1, "pending": 1}),
+                    json.dumps(
+                        {
+                            "kind": "failure",
+                            "fingerprint": "test-failure/web/home/aaaaaaaaaaaa",
+                            "run_id": "101",
+                        }
+                    ),
+                ]
+            )
+            with mock.patch.object(sweep, "_bin_dir", return_value=root), \
+                mock.patch.object(sweep, "_paths", return_value=(site, state)), \
+                mock.patch.object(
+                    sweep.subprocess,
+                    "run",
+                    return_value=mock.Mock(
+                        returncode=0, stdout=digest_out, stderr=""
+                    ),
+                ), mock.patch.object(
+                    sweep.model_policy,
+                    "preflight",
+                    return_value={
+                        "ok": True,
+                        "model": "opencode-go/deepseek-v4.1-flash",
+                        "reasoning": "high",
+                        "provider": "opencode-go",
+                    },
+                ), mock.patch.object(
+                    sweep.model_policy,
+                    "reserve_model_call",
+                    return_value={"ok": False, "reason": "budget-hour"},
+                ), mock.patch.object(sweep, "_record_queue_skip") as record, \
+                mock.patch.object(sweep, "_query_model") as query:
+                self.assertEqual(sweep.run_sweep(), [])
+            query.assert_not_called()
+            record.assert_called_once_with(sweep.PROFILE, "budget-hour")
+
+    def test_main_queue_fail_closed_and_reexec(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PASSIVE_QUEUE_ACTIVE": "",
+                "PASSIVE_QUEUE_BYPASS": "",
+                "PASSIVE_QUEUE_SCRIPT": "",
+            },
+            clear=False,
+        ):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = sweep.main()
+        self.assertEqual(code, 2)
+        self.assertIn("passive queue is not configured", err.getvalue())
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "queue.py"
+            script.write_text("# queue\n", encoding="utf-8")
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "PASSIVE_QUEUE_ACTIVE": "",
+                    "PASSIVE_QUEUE_BYPASS": "",
+                    "PASSIVE_QUEUE_SCRIPT": str(script),
+                },
+                clear=False,
+            ), mock.patch.object(
+                sweep.subprocess,
+                "run",
+                return_value=mock.Mock(returncode=0),
+            ) as subprocess_run:
+                code = sweep.main()
+        self.assertEqual(code, 0)
+        command = subprocess_run.call_args.args[0]
+        self.assertEqual(command[:3], [sys.executable, str(script), "run"])
+        self.assertEqual(
+            command[command.index("--key") + 1], "podverse-ci-triage"
+        )
+        self.assertEqual(command[command.index("--priority") + 1], "0")
+        self.assertEqual(command[command.index("--max-wait") + 1], "120")
 
 
 if __name__ == "__main__":

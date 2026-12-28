@@ -145,5 +145,10 @@ Rejected:
 - Tests cover stale path and script detection, contradiction routing to Issue,
   ABC skill frontmatter, symlink reporting, and protection of security
   invariants.
+- Pre-model gate: `prefilter` returns only guidance files with stale-reference,
+  frontmatter, or broken-symlink findings (at most 8 candidates); clean slices
+  skip without a model call. Context caps are 8,000 bytes per file and 32,000
+  bytes total; queue, usage, and budget controls are in
+  [passive-queue.md](passive-queue.md).
 - Requires the shared harness in `scripts/pr-bots/` and the merged
   `podverse/org-shared` governance guidance (PR #165).

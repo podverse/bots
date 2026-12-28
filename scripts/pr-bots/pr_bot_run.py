@@ -30,8 +30,62 @@ import publish_pr  # noqa: E402
 DEFAULT_HERMES = (
     "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/bin/hermes"
 )
-MAX_CONTEXT_FILE_BYTES = 20000
-MAX_CONTEXT_TOTAL_BYTES = 120000
+MAX_CONTEXT_FILE_BYTES = 8000
+MAX_CONTEXT_TOTAL_BYTES = 32000
+MAX_EVIDENCE_BYTES = 8000
+MAX_PREFILTER_EVIDENCE = 50
+
+
+def reserve_model_call(profile, role):
+    try:
+        return common.model_policy.reserve_model_call(profile, role)
+    except Exception:
+        return {"ok": False, "reason": "budget-unavailable"}
+
+
+def finish_model_call(call_id, outcome):
+    if call_id is None:
+        return
+    try:
+        common.model_policy.finish_model_call(call_id, outcome)
+    except Exception:
+        pass
+
+
+def record_queue_skip(key, reason):
+    if (
+        os.environ.get("PASSIVE_QUEUE_ACTIVE", "") != "1"
+        and not os.environ.get("PASSIVE_QUEUE_DIR", "").strip()
+    ):
+        return
+    script = os.environ.get("PASSIVE_QUEUE_SCRIPT", "").strip()
+    here = Path(__file__).resolve()
+    candidates = []
+    if script:
+        candidates.append(Path(script).expanduser())
+    candidates.extend(
+        [
+            here.parent / "queue.py",
+            here.parents[1] / "passive-queue" / "queue.py",
+            Path.home() / ".hermes" / "passive-queue" / "queue.py",
+        ]
+    )
+    path = next((item for item in candidates if item.is_file()), None)
+    if path is None:
+        return
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "podverse_passive_queue", str(path)
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.record_skip(
+            reason,
+            key=key,
+            state_dir_override=os.environ.get("PASSIVE_QUEUE_DIR") or None,
+        )
+    except Exception:
+        pass
 
 
 def load_role_plugin(role, roles_dir=None):
@@ -159,6 +213,10 @@ def extract_context(
     max_total_bytes=MAX_CONTEXT_TOTAL_BYTES,
 ):
     root = Path(repo_dir).resolve()
+    max_file = max(0, int(max_file_bytes))
+    max_total = max(0, int(max_total_bytes))
+    marker = "\n[truncated]\n"
+    marker_bytes = marker.encode("utf-8")
     items = []
     used = 0
     for path in paths:
@@ -169,8 +227,11 @@ def extract_context(
             continue
         if not candidate.is_file():
             continue
-        remaining = max_total_bytes - used
+        remaining = max_total - used
         if remaining <= 0:
+            break
+        file_cap = min(max_file, remaining)
+        if file_cap <= 0:
             break
         try:
             raw = candidate.read_bytes()
@@ -178,14 +239,110 @@ def extract_context(
             continue
         if b"\0" in raw[:8000]:
             continue
-        limit = min(max_file_bytes, remaining)
-        truncated = len(raw) > limit
-        text = raw[:limit].decode("utf-8", errors="replace")
+        truncated = len(raw) > file_cap
         if truncated:
-            text += "\n[truncated]\n"
-        used += len(text.encode("utf-8"))
+            prefix_cap = max(0, file_cap - len(marker_bytes))
+            text = raw[:prefix_cap].decode("utf-8", errors="replace") + marker
+        else:
+            text = raw.decode("utf-8", errors="replace")
+        encoded = text.encode("utf-8")
+        if len(encoded) > file_cap:
+            text = encoded[:file_cap].decode("utf-8", errors="ignore")
+            encoded = text.encode("utf-8")
+            truncated = True
+        if not text:
+            continue
+        used += len(encoded)
         items.append({"path": path, "content": text, "truncated": truncated})
     return items
+
+
+def _prefilter_hook(role_module):
+    for name in ("prefilter", "select_evidence"):
+        hook = getattr(role_module, name, None)
+        if callable(hook):
+            return hook
+    return None
+
+
+def apply_prefilter(role_module, repo_dir, files):
+    """Return (candidate paths, bounded evidence) from an optional role hook."""
+    allowed = list(files or [])
+    hook = _prefilter_hook(role_module)
+    if hook is None:
+        return allowed, []
+    if not allowed:
+        return [], []
+    try:
+        result = hook(repo_dir, list(allowed))
+    except Exception:
+        return [], []
+    if isinstance(result, dict):
+        raw_paths = result.get("paths")
+        if raw_paths is None:
+            raw_paths = result.get("files")
+        raw_evidence = result.get("evidence") or []
+    elif isinstance(result, (list, tuple, set)):
+        raw_paths = list(result)
+        raw_evidence = []
+    else:
+        raw_paths = []
+        raw_evidence = []
+    if not isinstance(raw_paths, (list, tuple, set)):
+        raw_paths = []
+    if isinstance(raw_evidence, dict):
+        raw_evidence = [raw_evidence]
+    if not isinstance(raw_evidence, list):
+        raw_evidence = []
+    allowed_set = set(allowed)
+    paths = []
+    for path in raw_paths:
+        if isinstance(path, str) and path in allowed_set and path not in paths:
+            paths.append(path)
+    evidence = []
+    for item in raw_evidence[:MAX_PREFILTER_EVIDENCE]:
+        if isinstance(item, dict):
+            evidence.append(item)
+        elif isinstance(item, str):
+            evidence.append({"detail": item[:500]})
+    return paths, evidence
+
+
+def build_prefilter_context(repo_dir, paths, evidence):
+    evidence_text = ""
+    if evidence:
+        try:
+            evidence_text = json.dumps(
+                evidence,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            )
+        except (TypeError, ValueError):
+            evidence_text = ""
+    if evidence_text:
+        encoded_evidence = evidence_text.encode("utf-8")
+        if len(encoded_evidence) > MAX_EVIDENCE_BYTES:
+            evidence_text = encoded_evidence[:MAX_EVIDENCE_BYTES].decode(
+                "utf-8", errors="ignore"
+            )
+    evidence_bytes = len(evidence_text.encode("utf-8"))
+    context_budget = max(0, MAX_CONTEXT_TOTAL_BYTES - evidence_bytes)
+    context = extract_context(
+        repo_dir,
+        paths,
+        max_file_bytes=MAX_CONTEXT_FILE_BYTES,
+        max_total_bytes=context_budget,
+    )
+    if evidence_text:
+        context.append(
+            {
+                "path": "deterministic-evidence.json",
+                "content": evidence_text,
+                "truncated": False,
+            }
+        )
+    return context
 
 
 def build_decision_prompt(role, repo, context, role_prompt):
@@ -546,6 +703,7 @@ def run_once(args):
         common.record_model_skip(
             state, entry["repo"], args.role, profile, reason
         )
+        record_queue_skip(profile, reason)
         common.save_state(
             args.state, state, repo_root=repo_root, enforce_outside=True
         )
@@ -576,16 +734,52 @@ def run_once(args):
             else 1,
         )
         selected = slice_files(all_files, slice_index, args.slice_size)
-        context = extract_context(repo_dir, selected)
+        candidates, evidence = apply_prefilter(
+            role_module, repo_dir, selected
+        )
+        if not candidates:
+            reason = "no-candidates"
+            common.record_skip(state, entry["repo"], args.role, reason)
+            record_queue_skip(profile, reason)
+            common.advance_rotation(site, state, slice_count)
+            common.save_state(
+                args.state, state, repo_root=repo_root, enforce_outside=True
+            )
+            return {
+                "status": "SKIP_NO_CANDIDATES",
+                "reason": reason,
+                "repo": entry["repo"],
+                "role": args.role,
+            }
+        context = build_prefilter_context(repo_dir, candidates, evidence)
         prompt = build_decision_prompt(
             args.role,
             entry["repo"],
             context,
             role_prompt_for(role_module, args.role, entry["repo"]),
         )
-        decision = validate_decision(
-            query_model(profile, prompt, role=args.role), args.role, role_module
-        )
+        reservation = reserve_model_call(profile, args.role)
+        if not reservation.get("ok"):
+            reason = reservation.get("reason") or "budget-unavailable"
+            common.record_skip(state, entry["repo"], args.role, reason)
+            record_queue_skip(profile, reason)
+            common.save_state(
+                args.state, state, repo_root=repo_root, enforce_outside=True
+            )
+            return {
+                "status": "SKIP_BUDGET",
+                "reason": reason,
+                "repo": entry["repo"],
+                "role": args.role,
+            }
+        call_id = reservation.get("call_id")
+        try:
+            raw_decision = query_model(profile, prompt, role=args.role)
+        except BaseException:
+            finish_model_call(call_id, "failed")
+            raise
+        finish_model_call(call_id, "ok")
+        decision = validate_decision(raw_decision, args.role, role_module)
         if decision["action"] == "pr":
             branch = "bot/" + args.role + "/" + decision["slug"]
             if common.remote_branch_exists(repo_dir, entry["repo"], branch, token):
@@ -729,8 +923,66 @@ def run_once(args):
         cleanup_scratch(repo_dir)
 
 
+def _queue_profile_for(args):
+    repo_root = Path(__file__).resolve().parents[2]
+    site = common.load_site(args.site, repo_root=repo_root, enforce_outside=True)
+    state = common.load_state(args.state, repo_root=repo_root, enforce_outside=True)
+    if args.repo:
+        entry = common.get_repo_entry(site, args.repo)
+    else:
+        entry, _slice_index = common.select_repo_slice(site, state)
+    return common.profile_for(entry["space"], args.role)
+
+
+def ensure_passive_queue(argv, key, priority=1, max_wait=300):
+    """Re-exec this script through the shared queue unless already inside it."""
+    if os.environ.get("PASSIVE_QUEUE_ACTIVE", "") == "1":
+        return None
+    if os.environ.get("PASSIVE_QUEUE_BYPASS", "") == "1":
+        return None
+    script = os.environ.get("PASSIVE_QUEUE_SCRIPT", "").strip()
+    if not script:
+        print("REFUSED: passive queue is not configured", file=sys.stderr)
+        return 2
+    path = Path(script).expanduser()
+    if not path.is_file():
+        print("REFUSED: passive queue script is missing", file=sys.stderr)
+        return 2
+    command = [
+        sys.executable,
+        str(path),
+        "run",
+        "--key",
+        key,
+        "--priority",
+        str(priority),
+        "--max-wait",
+        str(max_wait),
+        "--",
+        sys.executable,
+        str(Path(__file__).resolve()),
+        *list(argv),
+    ]
+    try:
+        done = subprocess.run(command, check=False)
+    except OSError:
+        print("REFUSED: passive queue could not start", file=sys.stderr)
+        return 2
+    return done.returncode
+
+
 def main(argv=None):
-    args = parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = parse_args(raw_argv)
+    if not args.dry_run:
+        try:
+            profile = _queue_profile_for(args)
+        except common.BotRefusal as exc:
+            print("REFUSED: " + str(exc), file=sys.stderr)
+            return 2
+        queued = ensure_passive_queue(raw_argv, profile, priority=1, max_wait=300)
+        if queued is not None:
+            return queued
     try:
         result = run_once(args)
         print(json.dumps(result, sort_keys=True))

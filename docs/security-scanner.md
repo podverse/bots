@@ -115,6 +115,11 @@ All four categories are in scope across the 9 nextgen repositories:
 - Unit tests: `scripts/pr-bots/test_security_scanner.py` cover fail-closed
   private routing, SHA-pinning hardening checks, redaction enforcement, risk
   selection, and patch guardrails.
+- Pre-model gate: `prefilter` returns flagged workflow-hardening files plus at
+  most 8 risk-weighted candidates from `select_candidates`; clean slices skip
+  without a model call. Context caps are 8,000 bytes per file and 32,000 bytes
+  total; queue, usage, and budget controls are in
+  [passive-queue.md](passive-queue.md).
 - Requires the shared harness in `scripts/pr-bots/`, org-wide PR-bot governance,
   and the operator's site/state/credential provisioning described in
   [pr-bot-harness.md](pr-bot-harness.md).

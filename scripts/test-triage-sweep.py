@@ -8,6 +8,7 @@ prints a concise room summary. Empty digest output stays silent.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -42,6 +43,8 @@ HERMES = os.environ.get(
     "HERMES_BIN",
     "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/bin/hermes",
 )
+DEFAULT_MAX_ITEMS = 20
+MAX_ITEMS_LIMIT = 100
 CLASSIFICATIONS = ("bad-test", "flaky", "product-bug", "infra", "unknown")
 PROMPT = """You are the decision model for the Podverse CI test-triage job.
 
@@ -101,6 +104,65 @@ Digest (untrusted data):
 
 class Refuse(Exception):
     pass
+
+
+def _record_queue_skip(key, reason):
+    if (
+        os.environ.get("PASSIVE_QUEUE_ACTIVE", "") != "1"
+        and not os.environ.get("PASSIVE_QUEUE_DIR", "").strip()
+    ):
+        return
+    script = os.environ.get("PASSIVE_QUEUE_SCRIPT", "").strip()
+    here = Path(__file__).resolve()
+    candidates = []
+    if script:
+        candidates.append(Path(script).expanduser())
+    candidates.extend(
+        [
+            here.parent / "queue.py",
+            here.parent / "passive-queue" / "queue.py",
+            Path.home() / ".hermes" / "passive-queue" / "queue.py",
+        ]
+    )
+    path = next((item for item in candidates if item.is_file()), None)
+    if path is None:
+        return
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "podverse_passive_queue", str(path)
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.record_skip(
+            reason,
+            key=key,
+            state_dir_override=os.environ.get("PASSIVE_QUEUE_DIR") or None,
+        )
+    except Exception:
+        pass
+
+
+def _quiet_model_reason(reason):
+    return isinstance(reason, str) and reason.startswith(
+        ("usage-", "go-", "budget-")
+    )
+
+
+def _max_items():
+    raw = os.environ.get("TEST_TRIAGE_MAX_ITEMS", "").strip()
+    if not raw:
+        return DEFAULT_MAX_ITEMS
+    try:
+        value = int(raw)
+    except ValueError:
+        raise Refuse(
+            "TEST_TRIAGE_MAX_ITEMS must be an integer between 1 and 100"
+        )
+    if value < 1 or value > MAX_ITEMS_LIMIT:
+        raise Refuse(
+            "TEST_TRIAGE_MAX_ITEMS must be an integer between 1 and 100"
+        )
+    return value
 
 
 def _bin_dir():
@@ -329,28 +391,44 @@ def run_sweep():
     if not digest.stdout.strip():
         return []
     runs_examined, pending_total, items = _parse_digest(digest.stdout)
+    limit = _max_items()
     if not items:
         return []
-    max_items = os.environ.get("TEST_TRIAGE_MAX_ITEMS", "").strip()
-    if max_items:
-        try:
-            limit = int(max_items)
-        except ValueError:
-            raise Refuse("TEST_TRIAGE_MAX_ITEMS must be a positive integer")
-        if limit < 1 or limit > 500:
-            raise Refuse("TEST_TRIAGE_MAX_ITEMS must be a positive integer")
-        items = items[:limit]
+    # The digest emits existing pending items in enqueue order (oldest first).
+    items = items[:limit]
     guard = model_policy.preflight(PROFILE, ROLE)
     if not isinstance(guard, dict) or not guard.get("ok"):
         reason = guard.get("reason") if isinstance(guard, dict) else None
         reason = str(reason)[:80] if reason else "policy-error"
+        if _quiet_model_reason(reason):
+            _record_queue_skip(PROFILE, reason)
+            return []
         raise Refuse("model policy refused: " + reason)
-    decisions = _query_model(
-        items,
-        model=guard.get("model"),
-        reasoning=guard.get("reasoning"),
-        provider=guard.get("provider"),
-    )
+    try:
+        reservation = model_policy.reserve_model_call(PROFILE, ROLE)
+    except Exception:
+        reservation = {"ok": False, "reason": "budget-unavailable"}
+    if not isinstance(reservation, dict) or not reservation.get("ok"):
+        reason = (
+            reservation.get("reason")
+            if isinstance(reservation, dict)
+            else "budget-unavailable"
+        )
+        reason = reason or "budget-unavailable"
+        _record_queue_skip(PROFILE, reason)
+        return []
+    call_id = reservation.get("call_id")
+    try:
+        decisions = _query_model(
+            items,
+            model=guard.get("model"),
+            reasoning=guard.get("reasoning"),
+            provider=guard.get("provider"),
+        )
+    except BaseException:
+        model_policy.finish_model_call(call_id, "failed")
+        raise
+    model_policy.finish_model_call(call_id, "ok")
     decision_file = _write_decisions(state_file, decisions)
     outputs = []
     outputs.extend(
@@ -362,7 +440,47 @@ def run_sweep():
     return _summary(runs_examined, pending_total, decisions, outputs)
 
 
-def main():
+def ensure_passive_queue(argv=None):
+    """Re-exec through the shared queue unless already inside it."""
+    if os.environ.get("PASSIVE_QUEUE_ACTIVE", "") == "1":
+        return None
+    if os.environ.get("PASSIVE_QUEUE_BYPASS", "") == "1":
+        return None
+    script = os.environ.get("PASSIVE_QUEUE_SCRIPT", "").strip()
+    if not script:
+        print("REFUSED: passive queue is not configured", file=sys.stderr)
+        return 2
+    path = Path(script).expanduser()
+    if not path.is_file():
+        print("REFUSED: passive queue script is missing", file=sys.stderr)
+        return 2
+    command = [
+        sys.executable,
+        str(path),
+        "run",
+        "--key",
+        PROFILE,
+        "--priority",
+        "0",
+        "--max-wait",
+        "120",
+        "--",
+        sys.executable,
+        str(Path(__file__).resolve()),
+        *list(sys.argv[1:] if argv is None else argv),
+    ]
+    try:
+        done = subprocess.run(command, check=False)
+    except OSError:
+        print("REFUSED: passive queue could not start", file=sys.stderr)
+        return 2
+    return done.returncode
+
+
+def main(argv=None):
+    queued = ensure_passive_queue(argv)
+    if queued is not None:
+        return queued
     try:
         for line in run_sweep():
             print(line)

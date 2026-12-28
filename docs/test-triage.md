@@ -70,10 +70,10 @@ computer. Defaults are under `~/.hermes/jobs/podverse-ci-triage/`:
 Copy `test-triage-digest.py`, `test-triage-sweep.py`,
 `publish-test-issue.sh`, `comment-test-issue.sh`, and `test-triage-site.sh`
 into the job's scripts or `bin` directory. Install the schedule as the
-`test-triage-sweep.py` script (every 30 minutes or daily after nightly). The
-scripts refuse a site, state, decision, or key path inside the public
-repository. Never commit state, findings, handoffs, decisions, cached reports,
-keys, or tokens.
+`test-triage-sweep.py` script (every 30 minutes or daily after nightly) through
+the passive queue path pointer. The scripts refuse a site, state, decision, or
+key path inside the public repository. Never commit state, findings, handoffs,
+decisions, cached reports, keys, or tokens.
 
 Required environment or profile `.env` and OpenBao key names only, never
 values:
@@ -105,8 +105,18 @@ reasoning `high` and never relies on profile defaults: the call passes explicit
 `-m opencode-go/deepseek-v4.1-flash`, `--provider opencode-go`, and
 `--reasoning high` flags. Before `_query_model` runs, the shared guard in
 [model-policy.md](model-policy.md) validates the `podverse-ci-triage` profile,
-the live Go catalog, and Go usage. A refusal stops safely with no provider
-request; no model is called when the digest has no pending items.
+the live Go catalog, and Go usage, and the shared budget reserves one provider
+attempt in the queue database. Usage and budget refusals are quiet skips (exit
+0, safe audit reason, no provider request); other policy refusals stop safely
+with no provider request. No model is called when the digest has no pending
+items.
+
+The sweep runs through the shared passive queue as key `podverse-ci-triage`,
+priority 0, max wait 120 s. Queue skips, usage ceilings, and budget ceilings
+record a safe audit reason and leave pending items for a later sweep. Copy
+`queue.py` to `~/.hermes/passive-queue/queue.py` and add only the
+`PASSIVE_QUEUE_SCRIPT` path pointer to the profile `.env`; see
+[Passive queue and token budgets](passive-queue.md).
 
 ```bash
 python3 scripts/model-policy/model_policy.py \
@@ -144,8 +154,10 @@ retry is idempotent. `--dry-run` prints the digest without changing state.
 The model writes a JSON decision file outside the repository, then the job
 runs both scripts on it. `test-triage-sweep.py` runs one scheduled sweep:
 digest, profile model decision request, publish/comment scripts, and a concise
-room summary. Pending failures can be bounded with `TEST_TRIAGE_MAX_ITEMS`
-when a backlog should be processed in batches.
+room summary. Pending failures are bounded to **20 items per sweep by default**
+and processed oldest first; pending items stay in `state.json` for later
+sweeps. Override with `TEST_TRIAGE_MAX_ITEMS` (validated 1–100). The digest
+emits existing pending items in enqueue order, so backlog drains oldest first.
 
 ```bash
 TEST_TRIAGE_SITE=/path/outside/repo/site.json \

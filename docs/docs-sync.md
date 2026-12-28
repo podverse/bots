@@ -86,3 +86,8 @@ patching:
   files, secrets, migrations, and unrelated roles.
 - Unit tests cover link checking, env-key diffing, OpenAPI route diffing, and
   runtime-code/migration guardrails.
+- Pre-model gate: `prefilter` returns only markdown/spec/env-example files with
+  broken-link, env-key diff, or OpenAPI route diff findings (at most 8
+  candidates); clean slices skip without a model call. Context caps are 8,000
+  bytes per file and 32,000 bytes total; queue, usage, and budget controls are
+  in [passive-queue.md](passive-queue.md).

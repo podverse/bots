@@ -647,5 +647,46 @@ class VerificationRunnerTest(unittest.TestCase):
             )
 
 
+class PrefilterTest(unittest.TestCase):
+    def test_prefilter_returns_unused_dependency_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_repo(
+                tmp,
+                {
+                    "package.json": json.dumps(
+                        {
+                            "name": "demo",
+                            "dependencies": {"left-pad": "^1.0.0"},
+                        }
+                    )
+                },
+            )
+            result = role.prefilter(root, ["package.json", "README.md"])
+        self.assertEqual(result["paths"], ["package.json"])
+        self.assertTrue(
+            any(
+                item["kind"] == "unused-dependencies"
+                for item in result["evidence"]
+            )
+        )
+
+    def test_prefilter_clean_repository_returns_no_candidates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_repo(
+                tmp,
+                {
+                    "package.json": json.dumps(
+                        {
+                            "name": "demo",
+                            "dependencies": {"left-pad": "^1.0.0"},
+                        }
+                    ),
+                    "src/index.js": "require('left-pad');\n",
+                },
+            )
+            result = role.prefilter(root, ["package.json", "src/index.js"])
+        self.assertEqual(result["paths"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pr_bot_common as common  # noqa: E402
 
 ROLE = "docs-sync"
+PREFILTER_MAX_PATHS = 8
+PREFILTER_MAX_EVIDENCE = 40
+CODE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py")
 
 PROMPT = """You are the Docs Sync passive maintenance bot.
 
@@ -214,4 +217,109 @@ def openapi_route_diff(spec_text, code_text):
     return {
         "missing_in_spec": sorted(code_paths - spec_paths),
         "extra_in_spec": sorted(spec_paths - code_paths),
+    }
+
+
+def _read_safe(root, relative):
+    try:
+        return (root / relative).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _is_env_example(path):
+    base = path.rsplit("/", 1)[-1]
+    if base in ENV_EXAMPLE_NAMES:
+        return True
+    return (
+        path.startswith("infra/k8s/")
+        and base.endswith(".env")
+        and is_allowed_path(path)
+    )
+
+
+def _is_openapi(path):
+    base = path.rsplit("/", 1)[-1].lower()
+    return "openapi" in base and base.endswith((".yml", ".yaml", ".json"))
+
+
+def prefilter(repo_dir, files):
+    """Return only documentation/spec/env candidates with deterministic findings."""
+    root = Path(repo_dir).resolve()
+    available = sorted(
+        {path for path in files or () if isinstance(path, str)}
+    )
+    file_set = set(available)
+    candidates = []
+    evidence = []
+
+    def add_candidate(path):
+        if path in file_set and path not in candidates:
+            candidates.append(path)
+
+    md_paths = [
+        path for path in available if path.lower().endswith(ALLOWED_DOC_SUFFIXES)
+    ]
+    for item in check_markdown_links(root, md_paths):
+        if item.get("file") in file_set:
+            add_candidate(item["file"])
+            evidence.append(
+                {
+                    "kind": "broken-link",
+                    "file": item["file"],
+                    "line": item["line"],
+                    "target": str(item.get("target", ""))[:240],
+                }
+            )
+
+    config_text = "\n".join(
+        _read_safe(root, path)
+        for path in available
+        if path.lower().endswith(CODE_SUFFIXES)
+    )
+    for path in available:
+        if not _is_env_example(path):
+            continue
+        diff = env_key_diff(_read_safe(root, path), config_text)
+        if diff["missing_from_example"] or diff["extra_in_example"]:
+            add_candidate(path)
+            evidence.append(
+                {
+                    "kind": "env-key-diff",
+                    "file": path,
+                    "missing_from_example": diff["missing_from_example"][:50],
+                    "extra_in_example": diff["extra_in_example"][:50],
+                }
+            )
+
+    code_text = "\n".join(
+        _read_safe(root, path)
+        for path in available
+        if path.lower().endswith(CODE_SUFFIXES)
+    )
+    for path in available:
+        if not _is_openapi(path):
+            continue
+        diff = openapi_route_diff(_read_safe(root, path), code_text)
+        if diff["missing_in_spec"] or diff["extra_in_spec"]:
+            add_candidate(path)
+            evidence.append(
+                {
+                    "kind": "openapi-route-diff",
+                    "file": path,
+                    "missing_in_spec": diff["missing_in_spec"][:50],
+                    "extra_in_spec": diff["extra_in_spec"][:50],
+                }
+            )
+
+    selected = candidates[:PREFILTER_MAX_PATHS]
+    if not selected:
+        return {"paths": [], "evidence": []}
+    selected_set = set(selected)
+    relevant = [
+        item for item in evidence if item.get("file") in selected_set
+    ]
+    return {
+        "paths": selected,
+        "evidence": relevant[:PREFILTER_MAX_EVIDENCE],
     }

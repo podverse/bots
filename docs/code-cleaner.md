@@ -93,5 +93,10 @@ Rejected:
   changed files, SQL schema/data changes, environment access changes, and
   network/API call changes.
 - Tests cover candidate selection, guardrail rejection, and PR-vs-issue routing.
+- Pre-model gate: `prefilter` has no deterministic detector and bounds each pass
+  to at most 3 candidate files; an empty slice records `no-candidates` and skips
+  without a model call. Context caps are 8,000 bytes per file and 32,000 bytes
+  total; queue, usage, and budget controls are in
+  [passive-queue.md](passive-queue.md).
 - Requires the shared harness in `scripts/pr-bots/` and the org-wide PR-bot
   governance guidance.

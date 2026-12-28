@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -107,10 +108,56 @@ class ContextAndDecisionTest(unittest.TestCase):
             )
             self.assertEqual(len(items), 1)
             self.assertTrue(items[0]["truncated"])
-            self.assertTrue(items[0]["content"].startswith("x" * 20))
+            self.assertTrue(items[0]["content"].startswith("x"))
+            self.assertIn("[truncated]", items[0]["content"])
+            self.assertLessEqual(len(items[0]["content"].encode()), 20)
             items = run.extract_context(root, ["src/a.py"], max_file_bytes=500, max_total_bytes=10)
             self.assertEqual(len(items), 1)
-            self.assertLessEqual(len(items[0]["content"].encode()), 30)
+            self.assertLessEqual(len(items[0]["content"].encode()), 10)
+
+    def test_default_context_caps_truncate_large_files_and_total(self):
+        self.assertEqual(run.MAX_CONTEXT_FILE_BYTES, 8000)
+        self.assertEqual(run.MAX_CONTEXT_TOTAL_BYTES, 32000)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "big.txt").write_text("y" * 50000, encoding="utf-8")
+            items = run.extract_context(root, ["big.txt"])
+            self.assertEqual(len(items), 1)
+            self.assertTrue(items[0]["truncated"])
+            self.assertLessEqual(len(items[0]["content"].encode()), 8000)
+            paths = []
+            for index in range(6):
+                name = "large" + str(index) + ".txt"
+                (root / name).write_text("z" * 20000, encoding="utf-8")
+                paths.append(name)
+            items = run.extract_context(root, paths)
+            total = sum(len(item["content"].encode()) for item in items)
+            self.assertLessEqual(total, 32000)
+            for item in items:
+                self.assertLessEqual(len(item["content"].encode()), 8000)
+
+    def test_prefilter_context_excludes_non_candidate_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "candidate.py").write_text("candidate body", encoding="utf-8")
+            (root / "other.py").write_text("noncandidate body", encoding="utf-8")
+            role_module = SimpleNamespace(
+                prefilter=lambda repo_dir, files: {
+                    "paths": ["candidate.py"],
+                    "evidence": [{"kind": "finding", "file": "candidate.py"}],
+                }
+            )
+            paths, evidence = run.apply_prefilter(
+                role_module, root, ["candidate.py", "other.py"]
+            )
+            self.assertEqual(paths, ["candidate.py"])
+            context = run.build_prefilter_context(root, paths, evidence)
+            text = json.dumps(context)
+            self.assertIn("candidate body", text)
+            self.assertIn("deterministic-evidence.json", text)
+            self.assertNotIn("noncandidate body", text)
+            total = sum(len(item["content"].encode()) for item in context)
+            self.assertLessEqual(total, 32000)
 
     def test_validate_decision_shapes(self):
         pr = run.validate_decision(
@@ -291,6 +338,23 @@ class VerificationAndPrivateTest(unittest.TestCase):
 
 
 class RunOnceTest(unittest.TestCase):
+    def setUp(self):
+        self.env_patch = mock.patch.dict(
+            os.environ, {"PASSIVE_QUEUE_BYPASS": "1"}, clear=False
+        )
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+        self.reserve_patch = mock.patch.object(
+            run,
+            "reserve_model_call",
+            return_value={"ok": True, "call_id": 7},
+        )
+        self.reserve_mock = self.reserve_patch.start()
+        self.addCleanup(self.reserve_patch.stop)
+        self.finish_patch = mock.patch.object(run, "finish_model_call")
+        self.finish_mock = self.finish_patch.start()
+        self.addCleanup(self.finish_patch.stop)
+
     def _args(self, root, site, state, **overrides):
         values = {
             "site": str(site),
@@ -685,6 +749,269 @@ class RunOnceTest(unittest.TestCase):
             publish_issue.assert_called_once()
             saved = common.load_state(state)
             self.assertIsNone(saved["last_failure"])
+
+    def test_prefilter_no_candidates_skips_without_model_or_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            role_module = SimpleNamespace(
+                PROMPT="Role prompt",
+                validate_patch=None,
+                prefilter=lambda repo_dir, files: {"paths": [], "evidence": []},
+            )
+            with mock.patch.object(
+                common,
+                "model_preflight",
+                return_value={
+                    "ok": True,
+                    "model": "opencode-go/deepseek-v4.1-flash",
+                    "reasoning": "low",
+                    "provider": "opencode-go",
+                },
+            ), mock.patch.object(common, "load_app_credentials", return_value=object()), \
+                mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
+                mock.patch.object(
+                    common,
+                    "check_pr_caps",
+                    return_value={"ok": True, "reason": "", "repo_open": 0, "role_open": 0},
+                ), mock.patch.object(run, "load_role_plugin", return_value=role_module), \
+                mock.patch.object(run, "prepare_scratch_clone", return_value=root / "scratch"), \
+                mock.patch.object(run, "repo_files", return_value=["f%02d.py" % i for i in range(50)]), \
+                mock.patch.object(run, "query_model") as query, \
+                mock.patch.object(run, "cleanup_scratch") as cleanup:
+                result = run.run_once(
+                    self._args(root, site, state, slice_size=25)
+                )
+            self.assertEqual(result["status"], "SKIP_NO_CANDIDATES")
+            self.assertEqual(result["reason"], "no-candidates")
+            query.assert_not_called()
+            self.reserve_mock.assert_not_called()
+            cleanup.assert_called_once()
+            saved = common.load_state(state)
+            self.assertEqual(saved["last_skip"]["reason"], "no-candidates")
+            self.assertEqual(saved["rotation"], {"repo_index": 0, "slice": 1})
+
+    def test_prefilter_only_sends_candidate_files_to_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            repo_dir = root / "scratch"
+            repo_dir.mkdir()
+            (repo_dir / "candidate.py").write_text("candidate content", encoding="utf-8")
+            (repo_dir / "other.py").write_text("noncandidate content", encoding="utf-8")
+            role_module = SimpleNamespace(
+                PROMPT="Role prompt",
+                validate_patch=None,
+                prefilter=lambda repo, files: {
+                    "paths": ["candidate.py"],
+                    "evidence": [{"kind": "finding", "file": "candidate.py"}],
+                },
+            )
+            seen = {}
+
+            def fake_query(profile, prompt, role=None):
+                seen["prompt"] = prompt
+                return {"action": "skip", "reason": "none"}
+
+            with mock.patch.object(
+                common,
+                "model_preflight",
+                return_value={
+                    "ok": True,
+                    "model": "opencode-go/deepseek-v4.1-flash",
+                    "reasoning": "low",
+                    "provider": "opencode-go",
+                },
+            ), mock.patch.object(common, "load_app_credentials", return_value=object()), \
+                mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
+                mock.patch.object(
+                    common,
+                    "check_pr_caps",
+                    return_value={"ok": True, "reason": "", "repo_open": 0, "role_open": 0},
+                ), mock.patch.object(run, "load_role_plugin", return_value=role_module), \
+                mock.patch.object(run, "prepare_scratch_clone", return_value=repo_dir), \
+                mock.patch.object(run, "repo_files", return_value=["candidate.py", "other.py"]), \
+                mock.patch.object(run, "query_model", side_effect=fake_query), \
+                mock.patch.object(run, "cleanup_scratch"):
+                result = run.run_once(self._args(root, site, state))
+            self.assertEqual(result["status"], "SKIP")
+            self.assertIn("candidate content", seen["prompt"])
+            self.assertIn("deterministic-evidence.json", seen["prompt"])
+            self.assertNotIn("noncandidate content", seen["prompt"])
+            self.finish_mock.assert_called_once_with(7, "ok")
+
+    def test_budget_ceiling_skips_before_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            role_module = SimpleNamespace(PROMPT="Role prompt", validate_patch=None)
+            with mock.patch.object(
+                common,
+                "model_preflight",
+                return_value={
+                    "ok": True,
+                    "model": "opencode-go/deepseek-v4.1-flash",
+                    "reasoning": "low",
+                    "provider": "opencode-go",
+                },
+            ), mock.patch.object(common, "load_app_credentials", return_value=object()), \
+                mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
+                mock.patch.object(
+                    common,
+                    "check_pr_caps",
+                    return_value={"ok": True, "reason": "", "repo_open": 0, "role_open": 0},
+                ), mock.patch.object(run, "load_role_plugin", return_value=role_module), \
+                mock.patch.object(run, "prepare_scratch_clone", return_value=root / "scratch"), \
+                mock.patch.object(run, "repo_files", return_value=["src/a.py"]), \
+                mock.patch.object(run, "extract_context", return_value=[]), \
+                mock.patch.object(
+                    run,
+                    "reserve_model_call",
+                    return_value={"ok": False, "reason": "budget-hour"},
+                ), mock.patch.object(run, "query_model") as query, \
+                mock.patch.object(run, "cleanup_scratch"):
+                result = run.run_once(self._args(root, site, state))
+            self.assertEqual(result["status"], "SKIP_BUDGET")
+            self.assertEqual(result["reason"], "budget-hour")
+            query.assert_not_called()
+            saved = common.load_state(state)
+            self.assertEqual(saved["last_skip"]["reason"], "budget-hour")
+
+    def test_failed_model_call_marks_failed_outcome(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            role_module = SimpleNamespace(PROMPT="Role prompt", validate_patch=None)
+            with mock.patch.object(
+                common,
+                "model_preflight",
+                return_value={
+                    "ok": True,
+                    "model": "opencode-go/deepseek-v4.1-flash",
+                    "reasoning": "low",
+                    "provider": "opencode-go",
+                },
+            ), mock.patch.object(common, "load_app_credentials", return_value=object()), \
+                mock.patch.object(common, "mint_github_token", return_value=TOKEN), \
+                mock.patch.object(
+                    common,
+                    "check_pr_caps",
+                    return_value={"ok": True, "reason": "", "repo_open": 0, "role_open": 0},
+                ), mock.patch.object(run, "load_role_plugin", return_value=role_module), \
+                mock.patch.object(run, "prepare_scratch_clone", return_value=root / "scratch"), \
+                mock.patch.object(run, "repo_files", return_value=["src/a.py"]), \
+                mock.patch.object(run, "extract_context", return_value=[]), \
+                mock.patch.object(
+                    run,
+                    "query_model",
+                    side_effect=common.BotRefusal("model request failed"),
+                ), mock.patch.object(run, "cleanup_scratch"):
+                with self.assertRaises(common.BotRefusal):
+                    run.run_once(self._args(root, site, state))
+            self.finish_mock.assert_called_once_with(7, "failed")
+
+    def test_main_dry_run_skips_queue_and_model_gates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            out = io.StringIO()
+            with mock.patch.object(
+                common, "model_preflight", side_effect=AssertionError("no preflight")
+            ), contextlib.redirect_stdout(out):
+                code = run.main(
+                    [
+                        "--site",
+                        str(site),
+                        "--state",
+                        str(state),
+                        "--role",
+                        "code-cleaner",
+                        "--repo",
+                        "podverse/bots",
+                        "--dry-run",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn('"dry_run": true', out.getvalue())
+            self.assertFalse(state.exists())
+
+    def test_main_fails_closed_without_queue_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            err = io.StringIO()
+            env = {
+                "PASSIVE_QUEUE_ACTIVE": "",
+                "PASSIVE_QUEUE_BYPASS": "",
+                "PASSIVE_QUEUE_SCRIPT": "",
+            }
+            with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(run, "run_once") as run_once, \
+                contextlib.redirect_stderr(err):
+                code = run.main(
+                    [
+                        "--site",
+                        str(site),
+                        "--state",
+                        str(state),
+                        "--role",
+                        "code-cleaner",
+                        "--repo",
+                        "podverse/bots",
+                    ]
+                )
+            self.assertEqual(code, 2)
+            self.assertIn("passive queue is not configured", err.getvalue())
+            run_once.assert_not_called()
+
+    def test_main_reexecs_through_queue_with_original_args(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_site(root)
+            state = root / "state.json"
+            queue_script = root / "queue.py"
+            queue_script.write_text("# queue\n", encoding="utf-8")
+            env = {
+                "PASSIVE_QUEUE_ACTIVE": "",
+                "PASSIVE_QUEUE_BYPASS": "",
+                "PASSIVE_QUEUE_SCRIPT": str(queue_script),
+            }
+            argv = [
+                "--site",
+                str(site),
+                "--state",
+                str(state),
+                "--role",
+                "code-cleaner",
+                "--repo",
+                "podverse/bots",
+            ]
+            with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(
+                    run.subprocess,
+                    "run",
+                    return_value=mock.Mock(returncode=0),
+                ) as subprocess_run, \
+                mock.patch.object(run, "run_once") as run_once:
+                code = run.main(argv)
+            self.assertEqual(code, 0)
+            run_once.assert_not_called()
+            command = subprocess_run.call_args.args[0]
+            self.assertEqual(
+                command[:4], [sys.executable, str(queue_script), "run", "--key"]
+            )
+            self.assertIn("podverse-code-cleaner", command)
+            self.assertEqual(command[command.index("--priority") + 1], "1")
+            self.assertEqual(command[command.index("--max-wait") + 1], "300")
+            self.assertIn("--", command)
+            self.assertEqual(command[command.index("--") + 1], sys.executable)
+            self.assertEqual(command[command.index("--") + 3 :], argv)
 
 
 if __name__ == "__main__":

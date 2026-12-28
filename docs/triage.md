@@ -47,25 +47,37 @@ A new firing alert prints the alert name, the namespace, and the time, then a
 draft line. The draft says `would file`, `not a fault`, or `handoff`, and it
 says `Not filed`. `PodverseDeployWaitingOnMigration` is not a fault. When that
 alert is in the same batch, `ArgoAppDegraded` for that namespace is not a fault
-either. A would-file line for `ArgoAppDegraded` is never `priority:low`. When
-the model call returns one token, the line includes `priority:high`,
-`priority:medium`, or `priority:low`. It has no log text, no topic URL, and no
-namespace-wide pod count. Another namespace is a handoff. The handoff list
-stays on the operator's computer. Where the publish script is installed, a
-would-file line is filed and the filed line includes the issue URL. A deploy
-wait, a handoff, and a repeat are not.
+either. A would-file line for `ArgoAppDegraded` is never `priority:low`. One
+batched model call classifies up to five new alerts in that namespace and
+returns one safe `priority:high`, `priority:medium`, or `priority:low` token per
+alert. Invalid, empty, or failed output falls back to `priority:medium`, and
+`ArgoAppDegraded` is never allowed to fall to low. When there are no new firing
+alerts in the namespace, no model call is made. It has no log text, no topic
+URL, and no namespace-wide pod count. Another namespace is a handoff. The
+handoff list stays on the operator's computer. Where the publish script is
+installed, a would-file line is filed and the filed line includes the issue URL.
+A deploy wait, a handoff, and a repeat are not.
+
+The digest runs through the shared passive queue as key `podverse-triage` or
+`metaboost-triage`, priority 0, max wait 120 s. A queue skip, usage ceiling, or
+budget ceiling exits 0 quietly, records a safe audit reason, and leaves the
+cursor unadvanced so a later run retries the alerts. Queue and budget state stay
+on the operator's computer; see [Passive queue and token budgets](passive-queue.md).
 
 ## Model policy
 
 The priority classifier is pinned to `opencode-go/hy4-flash` at reasoning
 `none`, the cheapest standard OpenCode Go chat model for one-token
-classification. It does not use profile defaults: the call passes explicit
-`-m opencode-go/hy4-flash`, `--provider opencode-go`, and `--reasoning none`
-flags. Before the call, the shared guard in [model-policy.md](model-policy.md)
-validates the triage profile, the live Go catalog, and Go usage. A refusal
-leaves the token empty so the draft path falls back safely with no provider
-request. `hy4-flash` is approved for this classifier only; any further
-role-model switch requires operator approval and dry-run evidence.
+classification. It does not use profile defaults: each batched call passes
+explicit `-m opencode-go/hy4-flash`, `--provider opencode-go`, and
+`--reasoning none` flags. Before the call, the shared guard in
+[model-policy.md](model-policy.md) validates the triage profile, the live Go
+catalog, and Go usage, and the shared budget reserves one provider attempt in
+the queue database. Usage and budget refusals are quiet skips with no provider
+request and no cursor advance; other policy refusals fall back to
+`priority:medium` with no provider request. `hy4-flash` is approved for this
+classifier only; any further role-model switch requires operator approval and
+dry-run evidence.
 
 ```bash
 python3 scripts/model-policy/model_policy.py \
@@ -115,7 +127,10 @@ MetaBoost's room is in the MetaBoost bots space. The agent has no shell. A
 script starts Tailscale, runs `kubectl`, and logs out. The model sees the
 script's output. It does not receive a kubeconfig or a token.
 
-Schedule the check every 30 or 60 minutes. When nothing is new, send no message.
+Schedule the check every 30 or 60 minutes through the passive queue. When
+nothing is new, send no message. Keep the existing `*/30 * * * *` schedule and
+convert the Hermes cron script to the updated `triage-digest.py`; queue mode is
+automatic through `PASSIVE_QUEUE_SCRIPT`.
 
 ## Reading the product repository
 

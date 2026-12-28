@@ -509,6 +509,43 @@ class RoutePromptTest(unittest.TestCase):
         self.assertIn("ready-for-review", role.PROMPT)
         self.assertIn("deduped GitHub issue", role.PROMPT)
 
+    def test_prefilter_returns_only_flagged_ci_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / "src").mkdir()
+            (root / ".github" / "workflows" / "ci.yml").write_text(
+                "on:\n  pull_request:\njobs:\n  test:\n    runs-on: ubuntu-latest\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "ok.py").write_text("print('ok')\n", encoding="utf-8")
+            result = role.prefilter(
+                root, [".github/workflows/ci.yml", "src/ok.py"]
+            )
+            self.assertEqual(result["paths"], [".github/workflows/ci.yml"])
+            rules = {item["rule"] for item in result["evidence"]}
+            self.assertIn("missing-pr-concurrency", rules)
+            self.assertEqual(role.prefilter(root, [])["paths"], [])
+
+    def test_prefilter_clean_config_and_missing_dockerignore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "jest.config.js").write_text(
+                "module.exports = {};\n", encoding="utf-8"
+            )
+            self.assertEqual(role.prefilter(root, ["jest.config.js"])["paths"], [])
+            (root / "Dockerfile").write_text(
+                "FROM node:20\nCOPY . /app\nRUN npm ci\n", encoding="utf-8"
+            )
+            result = role.prefilter(root, ["Dockerfile"])
+            self.assertEqual(result["paths"], ["Dockerfile"])
+            self.assertTrue(
+                any(
+                    item["path"] == ".dockerignore"
+                    for item in result["evidence"]
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

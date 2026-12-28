@@ -652,5 +652,129 @@ class PreflightTest(unittest.TestCase):
         self.assertNotIn(KEY, err.getvalue() + out.getvalue())
 
 
+
+class BudgetTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state = Path(self.tmp.name) / "queue"
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_defaults_and_hour_day_limits(self):
+        self.assertEqual(policy.DEFAULT_MAX_CALLS_PER_HOUR, 4)
+        self.assertEqual(policy.DEFAULT_MAX_CALLS_PER_DAY, 40)
+        env = {
+            "PASSIVE_MAX_MODEL_CALLS_PER_HOUR": "2",
+            "PASSIVE_MAX_MODEL_CALLS_PER_DAY": "10",
+        }
+        first = policy.reserve_model_call(
+            "podverse-docs-sync", "docs-sync", now=1000,
+            state_dir_override=self.state, env=env,
+        )
+        second = policy.reserve_model_call(
+            "podverse-docs-sync", "docs-sync", now=1000,
+            state_dir_override=self.state, env=env,
+        )
+        self.assertTrue(first["ok"])
+        self.assertTrue(second["ok"])
+        third = policy.reserve_model_call(
+            "podverse-docs-sync", "docs-sync", now=1000,
+            state_dir_override=self.state, env=env,
+        )
+        self.assertFalse(third["ok"])
+        self.assertEqual(third["reason"], "budget-hour")
+        counts = policy.count_model_calls(
+            now=1000, state_dir_override=self.state
+        )
+        self.assertEqual(counts, {"hour": 2, "day": 2})
+
+        other = Path(self.tmp.name) / "queue-day"
+        env_day = {
+            "PASSIVE_MAX_MODEL_CALLS_PER_HOUR": "10",
+            "PASSIVE_MAX_MODEL_CALLS_PER_DAY": "3",
+        }
+        for index in range(3):
+            result = policy.reserve_model_call(
+                "podverse-triage", "triage-priority", now=2000 + index,
+                state_dir_override=other, env=env_day,
+            )
+            self.assertTrue(result["ok"])
+        blocked = policy.reserve_model_call(
+            "podverse-triage", "triage-priority", now=2003,
+            state_dir_override=other, env=env_day,
+        )
+        self.assertEqual(blocked["reason"], "budget-day")
+        self.assertEqual(
+            policy.count_model_calls(now=2003, state_dir_override=other)["day"],
+            3,
+        )
+
+    def test_only_actual_attempts_consume_budget(self):
+        env = {
+            "PASSIVE_MAX_MODEL_CALLS_PER_HOUR": "5",
+            "PASSIVE_MAX_MODEL_CALLS_PER_DAY": "10",
+        }
+        ok_call = policy.reserve_model_call(
+            "podverse-docs-sync", "docs-sync", now=3000,
+            state_dir_override=self.state, env=env,
+        )
+        self.assertTrue(
+            policy.finish_model_call(
+                ok_call["call_id"], "ok", state_dir_override=self.state
+            )
+        )
+        failed = policy.reserve_model_call(
+            "podverse-docs-sync", "docs-sync", now=3001,
+            state_dir_override=self.state, env=env,
+        )
+        self.assertTrue(
+            policy.finish_model_call(
+                failed["call_id"], "failed", state_dir_override=self.state
+            )
+        )
+        cancelled = policy.reserve_model_call(
+            "podverse-docs-sync", "docs-sync", now=3002,
+            state_dir_override=self.state, env=env,
+        )
+        self.assertTrue(
+            policy.finish_model_call(
+                cancelled["call_id"], "cancelled", state_dir_override=self.state
+            )
+        )
+        counts = policy.count_model_calls(
+            now=3002, state_dir_override=self.state
+        )
+        self.assertEqual(counts, {"hour": 2, "day": 2})
+
+    def test_blocked_or_invalid_call_does_not_insert_row(self):
+        env = {
+            "PASSIVE_MAX_MODEL_CALLS_PER_HOUR": "1",
+            "PASSIVE_MAX_MODEL_CALLS_PER_DAY": "1",
+        }
+        first = policy.reserve_model_call(
+            "podverse-docs-sync", "docs-sync", now=4000,
+            state_dir_override=self.state, env=env,
+        )
+        self.assertTrue(first["ok"])
+        blocked = policy.reserve_model_call(
+            "podverse-docs-sync", "docs-sync", now=4000,
+            state_dir_override=self.state, env=env,
+        )
+        self.assertFalse(blocked["ok"])
+        invalid = policy.reserve_model_call(
+            "bad profile with secret", "docs-sync", now=4000,
+            state_dir_override=self.state, env=env,
+        )
+        self.assertFalse(invalid["ok"])
+        self.assertEqual(
+            policy.count_model_calls(now=4000, state_dir_override=self.state),
+            {"hour": 1, "day": 1},
+        )
+        bad_env = policy.reserve_model_call(
+            "podverse-docs-sync", "docs-sync", now=4000,
+            state_dir_override=self.state,
+            env={"PASSIVE_MAX_MODEL_CALLS_PER_HOUR": "0"},
+        )
+        self.assertEqual(bad_env["reason"], "budget-config")
+
 if __name__ == "__main__":
     unittest.main()
