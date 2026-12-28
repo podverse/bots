@@ -90,18 +90,23 @@ Notes:
 
 ## Handoff
 
-- **Done:** Assessment captured; model policy and guard plan written.
-  Implemented in PR #52 (`feature/go-model-guard`) for phases 01 and 02,
-  including the shared guard, role routing, tests, and docs.
-- **Next agent work:** Review and merge PR #52; then guide the operator
-  rollout. Keep this plan-only PR draft and do not merge it.
-- **Operator decisions:** `hy4-flash` is approved for the triage priority
-  token only; keep the OpenCode workspace's China-hosting/Global opt-in off;
-  confirm any future cheaper or different role model with dry-run evidence
-  before changing the role map.
-- **Operator actions:** Normalize profile config on the bot machine after code
-  lands; disable Go Extra Usage/balance; confirm the active Go subscription
-  covers the approved models; run the guard, dry-runs, and one live
-  triage/CI-triage pass after merge; never paste keys into issues or PRs.
-- **Open questions and blockers:** None for code; PR-bot schedules remain
-  blocked by #44 and #42 setup. #45 label/cap work has landed via PR #51.
+- **Done:** Assessment captured and model policy plan written. Implemented
+  phases 01 and 02 in `podverse/bots` PR #52 (`da74510`), with follow-up usage
+  response-shape fix in PR #54 (`e642082`). Operator rollout completed:
+  profiles normalized, Go console checks confirmed (Use balance off, paid
+  training off, China-hosting/Global opt-in kept off), all 21 guard checks
+  passed, all seven PR-bot dry-runs passed, and one live CI-triage pass
+  completed.
+- **Next agent work:** None for model policy. This plan-only draft PR #48
+  stays draft and unmerged; PR-bot schedules remain blocked by #44 and #42
+  setup.
+- **Operator decisions:** Resolved — `hy4-flash` is approved for the triage
+  priority token only; keep the workspace's China-hosting/Global opt-in off;
+  any future cheaper or different role model requires operator approval and
+  dry-run evidence before changing the role map.
+- **Operator actions:** None remaining for this plan. Keep this plan-only PR
+  draft and unmerged; remove merged implementation worktrees when convenient.
+  Never paste keys into issues or PRs.
+- **Open questions and blockers:** None for model policy code; PR-bot
+  schedules remain blocked by #44 and #42 setup. #45 label/cap work landed via
+  PR #51.
