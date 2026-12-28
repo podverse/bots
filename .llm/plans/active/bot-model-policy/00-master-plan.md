@@ -65,8 +65,8 @@ Notes:
   and security roles until then.
 - Operator account setting: turn off OpenCode Go **Extra Usage / Use balance**
   so hitting a limit blocks instead of billing. Keep provider fallbacks empty.
-- Verify the Go workspace allows the required regions for DeepSeek (Global per
-  Go docs) without recording account settings in the repo.
+- Keep the approved models working within the workspace's existing settings;
+  do not record account privacy or region settings in the repository.
 
 ## Deliverables
 
@@ -91,13 +91,17 @@ Notes:
 ## Handoff
 
 - **Done:** Assessment captured; model policy and guard plan written.
-- **Next agent work:** Implement `01-go-model-guard.md`, then
-  `02-role-model-routing.md`; follow `plan-completion` when merging.
-- **Operator decisions:** Confirm `hy4-flash` is acceptable for the triage
-  priority token before live rollout; confirm any future cheaper role model
+  Implemented in PR #52 (`feature/go-model-guard`) for phases 01 and 02,
+  including the shared guard, role routing, tests, and docs.
+- **Next agent work:** Review and merge PR #52; then guide the operator
+  rollout. Keep this plan-only PR draft and do not merge it.
+- **Operator decisions:** `hy4-flash` is approved for the triage priority
+  token only; keep the OpenCode workspace's China-hosting/Global opt-in off;
+  confirm any future cheaper or different role model with dry-run evidence
   before changing the role map.
-- **Operator actions:** Normalize profile config on the runner after code
-  lands; disable Go Extra Usage/balance; confirm active Go subscription covers
-  the approved models; never paste keys into issues or PRs.
-- **Open questions and blockers:** None; PR-bot schedules remain blocked by #44
-  and #45 plus #42 setup.
+- **Operator actions:** Normalize profile config on the bot machine after code
+  lands; disable Go Extra Usage/balance; confirm the active Go subscription
+  covers the approved models; run the guard, dry-runs, and one live
+  triage/CI-triage pass after merge; never paste keys into issues or PRs.
+- **Open questions and blockers:** None for code; PR-bot schedules remain
+  blocked by #44 and #42 setup. #45 label/cap work has landed via PR #51.
