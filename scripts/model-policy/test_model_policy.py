@@ -450,6 +450,15 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(headers["User-Agent"], USER_AGENT)
         self.assertTrue(headers["Authorization"].startswith("Bearer "))
 
+    def test_accepts_live_usage_wrapped_in_usage_object(self):
+        fake = FakeGo(
+            usage={"usage": usage_payload(rolling=2, weekly=0, monthly=11)}
+        )
+        result = policy.check_go_usage("podverse-test", env=self.env, getter=fake)
+        self.assertEqual(result["rolling"], 2)
+        self.assertEqual(result["weekly"], 0)
+        self.assertEqual(result["monthly"], 11)
+
     def test_rejects_each_threshold_status_percent_and_missing_data_case(self):
         cases = [
             (usage_payload(rolling=50), "usage-rolling"),
