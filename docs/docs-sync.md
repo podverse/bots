@@ -10,7 +10,7 @@ with zero runtime behavior changes.
 | --- | --- | --- |
 | Hermes profile | `podverse-docs-sync` | `metaboost-docs-sync` |
 | Element room | **Docs Sync** in **Podverse bots** | **Docs Sync** in **MetaBoost bots** |
-| Model | DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) | Same |
+| Model | DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`), reasoning `low`; [model policy](model-policy.md) | Same |
 | PR cap | Max 3 open bot PRs per repo across roles; max 3 per role (site-configurable) | Same |
 | PR posture | Ready-for-review PR only; never draft | Same |
 

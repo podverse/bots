@@ -244,8 +244,11 @@ def extract_json_object(stdout):
     return value
 
 
-def query_model(profile, prompt, hermes_bin=None, timeout=420, runner=None):
+def query_model(
+    profile, prompt, hermes_bin=None, timeout=420, runner=None, role="default"
+):
     hermes = hermes_bin or os.environ.get("HERMES_BIN", DEFAULT_HERMES)
+    model, reasoning = common.role_model_policy(role)
     handle = tempfile.NamedTemporaryFile(
         "w", prefix="pr-bot-prompt-", suffix=".txt", delete=False
     )
@@ -259,6 +262,12 @@ def query_model(profile, prompt, hermes_bin=None, timeout=420, runner=None):
             "-p",
             profile,
             "chat",
+            "-m",
+            model,
+            "--provider",
+            common.PROVIDER,
+            "--reasoning",
+            reasoning,
             "-Q",
             "--oneshot",
             "--ignore-rules",
@@ -529,6 +538,25 @@ def run_once(args):
             "repo_open": cap["repo_open"],
             "role_open": cap["role_open"],
         }
+
+    guard = common.model_preflight(profile, args.role)
+    if not isinstance(guard, dict) or not guard.get("ok"):
+        reason = guard.get("reason") if isinstance(guard, dict) else None
+        reason = reason if isinstance(reason, str) and reason else "policy-error"
+        common.record_model_skip(
+            state, entry["repo"], args.role, profile, reason
+        )
+        common.save_state(
+            args.state, state, repo_root=repo_root, enforce_outside=True
+        )
+        return {
+            "status": "SKIP_MODEL",
+            "reason": state["last_model_skip"]["reason"],
+            "profile": profile,
+            "role": args.role,
+            "repo": entry["repo"],
+        }
+
     role_module = load_role_plugin(args.role, roles_dir=args.roles_dir)
     repo_dir = prepare_scratch_clone(
         entry["repo"],
@@ -556,7 +584,7 @@ def run_once(args):
             role_prompt_for(role_module, args.role, entry["repo"]),
         )
         decision = validate_decision(
-            query_model(profile, prompt), args.role, role_module
+            query_model(profile, prompt, role=args.role), args.role, role_module
         )
         if decision["action"] == "pr":
             branch = "bot/" + args.role + "/" + decision["slug"]

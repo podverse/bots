@@ -38,6 +38,11 @@ Product facts stay in the product repository: `podverse/podverse` or
 repository. `scripts/check-public.sh` refuses state files and secret-shaped text
 before a push is trusted. The GitHub Action runs that check.
 
+Passive model calls follow [docs/model-policy.md](docs/model-policy.md): each
+role pins its standard OpenCode Go model and reasoning, and the shared guard
+fails closed before any provider request. Operator-only profile normalization
+and changing the role model map require operator action or approval.
+
 ## Bot classes and checkout isolation
 
 Triage and observer bots read alerts, logs, and repositories on the computer that

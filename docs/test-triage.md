@@ -98,6 +98,25 @@ profile without printing values. The local key file is transition/fallback only
 until OpenBao is live, available, and functional and the credential path is
 verified through OpenBao.
 
+## Model policy
+
+The sweep decision call is pinned to `opencode-go/deepseek-v4.1-flash` at
+reasoning `high` and never relies on profile defaults: the call passes explicit
+`-m opencode-go/deepseek-v4.1-flash`, `--provider opencode-go`, and
+`--reasoning high` flags. Before `_query_model` runs, the shared guard in
+[model-policy.md](model-policy.md) validates the `podverse-ci-triage` profile,
+the live Go catalog, and Go usage. A refusal stops safely with no provider
+request; no model is called when the digest has no pending items.
+
+```bash
+python3 scripts/model-policy/model_policy.py \
+  --profile podverse-ci-triage --role test-triage
+python3 scripts/model-policy/test_model_policy.py
+```
+
+If `test-triage-sweep.py` is copied into the job `bin` directory, copy
+`scripts/model-policy/model_policy.py` beside it.
+
 ## Digest and decision flow
 
 `test-triage-digest.py` lists new completed watched runs after its cursor,

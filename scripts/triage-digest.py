@@ -24,6 +24,24 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+
+def _load_model_policy():
+    here = Path(__file__).resolve().parent
+    for candidate in (
+        here,
+        here / "model-policy",
+        here.parent / "scripts" / "model-policy",
+    ):
+        if (candidate / "model_policy.py").is_file():
+            if str(candidate) not in sys.path:
+                sys.path.insert(0, str(candidate))
+            return
+    raise ImportError("model_policy.py is not beside triage-digest.py")
+
+
+_load_model_policy()
+import model_policy  # noqa: E402
+
 CHICAGO = ZoneInfo("America/Chicago")
 READ_ATTEMPTS = 3
 READ_DELAYS = (2, 5)
@@ -320,11 +338,27 @@ def record_handoff(name, namespace, when, profile=None):
 PRIORITIES = ("priority:high", "priority:medium", "priority:low")
 HERMES = "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/bin/hermes"
 DEPLOY_WAIT = "PodverseDeployWaitingOnMigration"
+PRIORITY_ROLE = "triage-priority"
 
 
-def choose_priority(alert_name):
+def choose_priority(alert_name, runner=None, preflight=None):
     """One priority token from the model. Empty when the call does not return one."""
-    if not alert_name or "://" in alert_name or alert_name == DEPLOY_WAIT or not Path(HERMES).is_file():
+    if not alert_name or "://" in alert_name or alert_name == DEPLOY_WAIT:
+        return ""
+    if runner is None and not Path(HERMES).is_file():
+        return ""
+    profile = triage_profile()
+    checker = preflight or model_policy.preflight
+    try:
+        guard = checker(profile, PRIORITY_ROLE)
+    except Exception:
+        return ""
+    if not isinstance(guard, dict) or not guard.get("ok"):
+        return ""
+    model = guard.get("model")
+    provider = guard.get("provider")
+    reasoning = guard.get("reasoning")
+    if not all(isinstance(value, str) and value for value in (model, provider, reasoning)):
         return ""
     never_low = ""
     if alert_name == "ArgoAppDegraded":
@@ -350,9 +384,12 @@ def choose_priority(alert_name):
         handle.write(prompt)
         handle.close()
         path.chmod(0o600)
-        done = subprocess.run(
+        run = runner or subprocess.run
+        done = run(
             [
-                HERMES, "-p", triage_profile(), "chat", "-Q", "--oneshot",
+                HERMES, "-p", profile, "chat",
+                "-m", model, "--provider", provider, "--reasoning", reasoning,
+                "-Q", "--oneshot",
                 "--ignore-rules", "--max-turns", "1", "--run-budget", "25",
                 "--source", "tool", "--query-file", str(path),
             ],

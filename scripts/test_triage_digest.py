@@ -96,6 +96,62 @@ class TriageDigestRetryTest(unittest.TestCase):
         self.assertFalse(digest.FAILURES.exists())
 
 
+class TriagePriorityModelTest(unittest.TestCase):
+    def test_priority_call_uses_guard_result_and_explicit_flags(self):
+        seen = []
+        guard = {
+            "ok": True,
+            "model": "opencode-go/hy4-flash",
+            "provider": "opencode-go",
+            "reasoning": "none",
+        }
+
+        def fake_preflight(profile, role):
+            self.assertEqual((profile, role), (digest.triage_profile(), "triage-priority"))
+            return guard
+
+        def fake_runner(args, **kwargs):
+            seen.append((args, kwargs))
+            return mock.Mock(returncode=0, stdout="priority:high\n", stderr="")
+
+        token = digest.choose_priority(
+            "CronJobFailed", runner=fake_runner, preflight=fake_preflight
+        )
+        self.assertEqual(token, "priority:high")
+        args, kwargs = seen[0]
+        self.assertEqual(args[args.index("-m") + 1], "opencode-go/hy4-flash")
+        self.assertEqual(args[args.index("--provider") + 1], "opencode-go")
+        self.assertEqual(args[args.index("--reasoning") + 1], "none")
+        self.assertIn("--ignore-rules", args)
+        self.assertIn("--max-turns", args)
+        self.assertIn("--oneshot", args)
+        self.assertIn("--query-file", args)
+        self.assertEqual(kwargs["timeout"], 40)
+
+    def test_policy_refusal_returns_empty_without_provider_call(self):
+        called = []
+
+        def fail_runner(*args, **kwargs):
+            called.append((args, kwargs))
+            return mock.Mock(returncode=0, stdout="priority:high\n", stderr="")
+
+        token = digest.choose_priority(
+            "CronJobFailed",
+            runner=fail_runner,
+            preflight=lambda profile, role: {"ok": False, "reason": "usage-weekly"},
+        )
+        self.assertEqual(token, "")
+        self.assertEqual(called, [])
+
+        token = digest.choose_priority(
+            "CronJobFailed",
+            runner=fail_runner,
+            preflight=lambda profile, role: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        self.assertEqual(token, "")
+        self.assertEqual(called, [])
+
+
 class TriageHandoffProfileTest(unittest.TestCase):
     def test_handoff_uses_the_active_app_profile_job_directory(self):
         with tempfile.TemporaryDirectory() as tmp:

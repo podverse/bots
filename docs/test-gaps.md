@@ -11,7 +11,7 @@ ready-for-review pull requests. It never modifies production code.
 | --- | --- | --- |
 | Hermes profile | `podverse-test-gaps` | `metaboost-test-gaps` |
 | Element room | **Test Gaps** in **Podverse bots** | **Test Gaps** in **MetaBoost bots** |
-| Model | DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) | Same |
+| Model | DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`), reasoning `high`; [model policy](model-policy.md) | Same |
 | PR cap | Max 3 open bot PRs per repo across roles; max 3 per role (site-configurable) | Same |
 | PR posture | Ready-for-review PR only; never draft | Same |
 

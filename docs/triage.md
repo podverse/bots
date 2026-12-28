@@ -55,6 +55,27 @@ stays on the operator's computer. Where the publish script is installed, a
 would-file line is filed and the filed line includes the issue URL. A deploy
 wait, a handoff, and a repeat are not.
 
+## Model policy
+
+The priority classifier is pinned to `opencode-go/hy4-flash` at reasoning
+`none`, the cheapest standard OpenCode Go chat model for one-token
+classification. It does not use profile defaults: the call passes explicit
+`-m opencode-go/hy4-flash`, `--provider opencode-go`, and `--reasoning none`
+flags. Before the call, the shared guard in [model-policy.md](model-policy.md)
+validates the triage profile, the live Go catalog, and Go usage. A refusal
+leaves the token empty so the draft path falls back safely with no provider
+request. `hy4-flash` is approved for this classifier only; any further
+role-model switch requires operator approval and dry-run evidence.
+
+```bash
+python3 scripts/model-policy/model_policy.py \
+  --profile podverse-triage --role triage-priority
+python3 scripts/model-policy/test_model_policy.py
+```
+
+If `triage-digest.py` is copied into a profile `scripts` directory, copy
+`scripts/model-policy/model_policy.py` beside it.
+
 ## Asking about a public issue
 
 The alpha room and that app's General room can look up one public issue by

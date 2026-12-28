@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -22,9 +23,18 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+_MODEL_POLICY_DIR = Path(__file__).resolve().parent.parent / "model-policy"
+if str(_MODEL_POLICY_DIR) not in sys.path:
+    sys.path.insert(0, str(_MODEL_POLICY_DIR))
 
-MODEL = "opencode-go/deepseek-v4.1-flash"
-MODEL_LABEL = "DeepSeek V4.1 Flash 1214"
+import model_policy  # noqa: E402
+
+
+_DEFAULT_MODEL_ID = model_policy.ROLE_MODEL_POLICY["default"][0]
+PROVIDER = model_policy.PROVIDER
+MODEL = model_policy.model_ref(_DEFAULT_MODEL_ID)
+MODEL_LABEL = model_policy.APPROVED_MODELS[_DEFAULT_MODEL_ID]["display_name"]
+APPROVED_SITE_MODELS = model_policy.approved_model_refs()
 APP_PROFILE = "podverse-pr-bot"
 PR_BOT_LABEL = "pr-bot"
 PR_BOT_ROLE_LABEL_PREFIX = "pr-bot:"
@@ -47,6 +57,14 @@ ROLES = (
     "dep-hygiene",
     "test-gaps",
 )
+
+ROLE_MODEL_POLICY = {
+    role: (
+        model_policy.model_ref(model_policy.ROLE_MODEL_POLICY[role][0]),
+        model_policy.ROLE_MODEL_POLICY[role][1],
+    )
+    for role in ROLES
+}
 
 ROOM_TITLES = {
     "code-cleaner": "Code Cleaner",
@@ -214,6 +232,18 @@ def validate_role(role):
     if not isinstance(role, str) or role not in ROLES:
         raise BotRefusal("unknown bot role")
     return role
+
+
+def role_model_policy(role):
+    if role == "default":
+        model_id, reasoning = model_policy.ROLE_MODEL_POLICY["default"]
+        return model_policy.model_ref(model_id), reasoning
+    validate_role(role)
+    return ROLE_MODEL_POLICY[role]
+
+
+def model_preflight(profile, role):
+    return model_policy.preflight(profile, role)
 
 
 def validate_space(space):
@@ -413,8 +443,8 @@ def validate_changed_paths(paths, role, extra_denylist=()):
 def validate_site(data):
     if not isinstance(data, dict):
         raise BotRefusal("site file must be a JSON object")
-    if "model" in data and data["model"] != MODEL:
-        raise BotRefusal("site model must be " + MODEL)
+    if "model" in data and data["model"] not in APPROVED_SITE_MODELS:
+        raise BotRefusal("site model must be an approved model policy value")
     repos = data.get("repositories")
     if not isinstance(repos, list) or not repos:
         raise BotRefusal("site repositories must be a non-empty list")
@@ -511,6 +541,7 @@ def default_state():
         "fingerprints": {},
         "last_failure": None,
         "last_skip": None,
+        "last_model_skip": None,
     }
 
 
@@ -553,6 +584,10 @@ def _normalize_state(data):
         state["last_failure"] = data.get("last_failure")
     if "last_skip" in data:
         state["last_skip"] = _normalize_last_skip(data.get("last_skip"))
+    if "last_model_skip" in data:
+        value = data.get("last_model_skip")
+        if value is None or isinstance(value, dict):
+            state["last_model_skip"] = value
     return state
 
 
@@ -676,6 +711,21 @@ def record_failure(state, repo, role, stage, check_index=None, exit_code=None, n
         failure["exit_code"] = exit_code
     state["last_failure"] = failure
     return failure
+
+
+def record_model_skip(state, repo, role, profile, reason, now=None):
+    safe_reason = str(reason or "policy-error")
+    if not re.fullmatch(r"[a-z0-9-]{1,80}", safe_reason):
+        safe_reason = "policy-error"
+    skip = {
+        "at": int(now if now is not None else time.time()),
+        "repo": repo,
+        "role": role,
+        "profile": profile,
+        "reason": safe_reason,
+    }
+    state["last_model_skip"] = skip
+    return skip
 
 
 def github_request(

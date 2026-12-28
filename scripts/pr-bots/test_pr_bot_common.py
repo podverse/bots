@@ -51,6 +51,93 @@ class SiteAndStateTest(unittest.TestCase):
         self.assertEqual(common.space_for_repo("podverse/k.podcastdj.com"), "podverse")
         self.assertEqual(common.space_for_repo("podverse/pv-nixos-flake"), "podverse")
 
+    def test_site_model_must_be_an_approved_policy_model(self):
+        root = Path(__file__).resolve().parents[2]
+        data = json.loads((root / "docs" / "pr-bot-site.example.json").read_text())
+        for approved in ("opencode-go/deepseek-v4.1-flash", "opencode-go/hy4-flash"):
+            accepted = json.loads(json.dumps(data))
+            accepted["model"] = approved
+            self.assertEqual(common.validate_site(accepted)["model"], approved)
+        for bad in (
+            "opencode-go/deepseek-v4.1-flash-fast",
+            "opencode-go/deepseek-v4.1-flash-ultra-fast",
+            "opencode-go/deepseek-v4.1-flash#fast",
+            "opencode/deepseek-v4.1-flash",
+            "opencode-go/expensive-model",
+        ):
+            rejected = json.loads(json.dumps(data))
+            rejected["model"] = bad
+            with self.assertRaises(common.BotRefusal):
+                common.validate_site(rejected)
+
+    def test_every_role_has_a_policy_model_and_supported_reasoning(self):
+        self.assertEqual(set(common.ROLE_MODEL_POLICY), set(common.ROLES))
+        for role in common.ROLES:
+            model, reasoning = common.role_model_policy(role)
+            provider, model_id = model.split("/", 1)
+            self.assertEqual(provider, common.PROVIDER)
+            self.assertIn(model_id, common.model_policy.APPROVED_MODELS)
+            self.assertIn(
+                reasoning, common.model_policy.APPROVED_MODELS[model_id]["reasoning"]
+            )
+
+    def test_role_model_mapping_matches_master_plan(self):
+        self.assertEqual(
+            common.role_model_policy("code-cleaner"),
+            ("opencode-go/deepseek-v4.1-flash", "low"),
+        )
+        self.assertEqual(
+            common.role_model_policy("docs-sync"),
+            ("opencode-go/deepseek-v4.1-flash", "low"),
+        )
+        self.assertEqual(
+            common.role_model_policy("guidance-auditor"),
+            ("opencode-go/deepseek-v4.1-flash", "low"),
+        )
+        for role in (
+            "dep-hygiene",
+            "ci-optimizer",
+            "test-gaps",
+            "security-scanner",
+        ):
+            self.assertEqual(
+                common.role_model_policy(role),
+                ("opencode-go/deepseek-v4.1-flash", "high"),
+            )
+        with self.assertRaises(common.BotRefusal):
+            common.role_model_policy("unknown-role")
+
+    def test_model_skip_records_only_safe_reason(self):
+        state = common.default_state()
+        common.record_model_skip(
+            state,
+            "podverse/bots",
+            "code-cleaner",
+            "podverse-code-cleaner",
+            "usage-weekly",
+            now=50,
+        )
+        self.assertEqual(
+            state["last_model_skip"],
+            {
+                "at": 50,
+                "repo": "podverse/bots",
+                "role": "code-cleaner",
+                "profile": "podverse-code-cleaner",
+                "reason": "usage-weekly",
+            },
+        )
+        common.record_model_skip(
+            state,
+            "podverse/bots",
+            "code-cleaner",
+            "podverse-code-cleaner",
+            "secret value should not be stored",
+            now=51,
+        )
+        self.assertEqual(state["last_model_skip"]["reason"], "policy-error")
+        self.assertNotIn("secret", json.dumps(state))
+
     def test_site_caps_default_and_validate_overrides(self):
         root = Path(__file__).resolve().parents[2]
         data = json.loads((root / "docs" / "pr-bot-site.example.json").read_text())
