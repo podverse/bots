@@ -77,9 +77,14 @@ The operator brings the computer. These choices are fixed:
 The shared harness in [docs/pr-bot-harness.md](docs/pr-bot-harness.md) runs
 passive PR-authoring maintenance bots for both apps. Each role gets its own
 profile and Element room in each space: `Code Cleaner`, `Security Scanner`,
-`Guidance Auditor`, `Docs Sync`, `CI Optimizer`, `Dep Hygiene`, and `Test Gaps`.
+`Guidance Auditor`, `Docs Sync`, `CI Optimizer`, `Dep Hygiene`, `Test Gaps`, and
+`Architecture Drift`.
 MetaBoost repositories route to the **MetaBoost bots** space; Podverse and all
 other org-wide repositories route to the **Podverse bots** space.
+
+[Architecture Drift](docs/architecture-drift.md) validates the LikeC4 models
+weekly and proposes focused `bot/docs/...` diagram PRs in the owning repository
+(`org-shared` for public/dev diagrams, `k.podcastdj.com` for private infra).
 
 These bots open ready-for-review PRs only when the deterministic verification gate
 passes, open deduped issues when an operator decision is unclear, and keep

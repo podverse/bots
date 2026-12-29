@@ -99,6 +99,7 @@ class SiteAndStateTest(unittest.TestCase):
             "ci-optimizer",
             "test-gaps",
             "security-scanner",
+            "architecture-drift",
         ):
             self.assertEqual(
                 common.role_model_policy(role),

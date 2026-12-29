@@ -56,7 +56,13 @@ ROLES = (
     "ci-optimizer",
     "dep-hygiene",
     "test-gaps",
+    "architecture-drift",
 )
+
+# The architecture-drift bot publishes focused docs PRs on bot/docs/<slug>
+# with the pr-bot:docs label, as specified by its plan.
+PUBLISH_ROLE_ALIASES = {"architecture-drift": "docs"}
+BRANCH_ROLE_TO_ROLE = {"docs": "architecture-drift"}
 
 ROLE_MODEL_POLICY = {
     role: (
@@ -74,6 +80,7 @@ ROOM_TITLES = {
     "ci-optimizer": "CI Optimizer",
     "dep-hygiene": "Dep Hygiene",
     "test-gaps": "Test Gaps",
+    "architecture-drift": "Architecture Drift",
 }
 
 SPACES = {
@@ -264,9 +271,20 @@ def validate_slug(slug):
     return slug
 
 
+def publish_role(role):
+    validate_role(role)
+    return PUBLISH_ROLE_ALIASES.get(role, role)
+
+
+def pr_bot_branch(role, slug):
+    validate_role(role)
+    validate_slug(slug)
+    return "bot/" + publish_role(role) + "/" + slug
+
+
 def pr_bot_labels(role):
     validate_role(role)
-    return [PR_BOT_LABEL, PR_BOT_ROLE_LABEL_PREFIX + role]
+    return [PR_BOT_LABEL, PR_BOT_ROLE_LABEL_PREFIX + publish_role(role)]
 
 
 def _validate_site_cap(raw, key, default, repo):
@@ -809,10 +827,16 @@ def open_bot_prs(repo, token, api_url=DEFAULT_API_URL):
 
 
 def _role_pr_matches(record, role):
-    if PR_BOT_ROLE_LABEL_PREFIX + role in record.get("labels", ()):
+    label_role = publish_role(role)
+    if PR_BOT_ROLE_LABEL_PREFIX + label_role in record.get("labels", ()):
         return True
     ref = record.get("head_ref", "")
-    return isinstance(ref, str) and ref.startswith("bot/" + role + "/")
+    if not isinstance(ref, str):
+        return False
+    for name in {role, label_role}:
+        if ref.startswith("bot/" + name + "/"):
+            return True
+    return False
 
 
 def _repo_pr_matches(record):
@@ -822,7 +846,10 @@ def _repo_pr_matches(record):
     if not isinstance(ref, str):
         return False
     match = BRANCH_RE.match(ref)
-    return bool(match and match.group(1) in ROLES)
+    if not match:
+        return False
+    branch_role = match.group(1)
+    return branch_role in ROLES or branch_role in BRANCH_ROLE_TO_ROLE
 
 
 def open_bot_pr_count(repo, role, token, api_url=DEFAULT_API_URL):
@@ -978,12 +1005,21 @@ def validate_bot_branch(branch, role=None):
     if not match:
         raise BotRefusal("branch must be bot/<role>/<slug>")
     branch_role, slug = match.group(1), match.group(2)
-    validate_role(branch_role)
+    canonical = (
+        branch_role
+        if branch_role in ROLES
+        else BRANCH_ROLE_TO_ROLE.get(branch_role, "")
+    )
+    if not canonical:
+        raise BotRefusal("unknown bot role")
+    validate_role(canonical)
     validate_slug(slug)
     if branch in PROTECTED_BRANCHES:
         raise BotRefusal("refused protected branch")
-    if role is not None and branch_role != role:
-        raise BotRefusal("branch role does not match")
+    if role is not None:
+        validate_role(role)
+        if canonical != role:
+            raise BotRefusal("branch role does not match")
     return branch_role, slug
 
 

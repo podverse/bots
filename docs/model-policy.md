@@ -29,7 +29,7 @@ Role map (`ROLE_MODEL_POLICY` in `model_policy.py`):
 | `triage-priority` (`triage-digest.py`) | `opencode-go/hy4-flash` | `none` | Cheapest standard Go chat model; one-token classification only |
 | `test-triage` (`test-triage-sweep.py`) | `opencode-go/deepseek-v4.1-flash` | `high` | Root-cause grouping and code links; only runs with pending items |
 | `docs-sync`, `guidance-auditor`, `code-cleaner` | `opencode-go/deepseek-v4.1-flash` | `low` | Small bounded edits with deterministic validators and checks |
-| `dep-hygiene`, `ci-optimizer`, `test-gaps`, `security-scanner` | `opencode-go/deepseek-v4.1-flash` | `high` | Manifest/lock, workflow, test, and security decisions need more care |
+| `dep-hygiene`, `ci-optimizer`, `test-gaps`, `security-scanner`, `architecture-drift` | `opencode-go/deepseek-v4.1-flash` | `high` | Manifest/lock, workflow, test, security, and architecture drift decisions need more care |
 | `default` (interactive/on-demand rooms) | `opencode-go/deepseek-v4.1-flash` | `low` | Scheduled jobs override with explicit reasoning; keep room chat cheap |
 
 `hy4-flash` is approved for the triage priority classifier only. Any further

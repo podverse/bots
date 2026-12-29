@@ -69,6 +69,13 @@
       "title": "Test Gaps",
       "topic": "Passive PR-authoring test-gaps bot. Test-only coverage PRs or issues for MetaBoost repositories.",
       "avatar": "metaboost-test-gaps.jpg"
+    },
+    {
+      "space": "metaboost",
+      "profile": "metaboost-architecture-drift",
+      "title": "Architecture Drift",
+      "topic": "Weekly passive architecture-drift bot. Validates LikeC4 models and proposes focused diagram PRs for real next-gen architecture drift.",
+      "avatar": "metaboost-architecture-drift.jpg"
     }
   ]
 }

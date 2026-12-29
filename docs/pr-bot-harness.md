@@ -6,7 +6,8 @@ This repository has two bot classes:
   checkouts on the computer that runs bots stay read-only, and they never push
   branches or open pull requests.
 - **Passive PR-authoring maintenance bots** (`code-cleaner`, `security-scanner`,
-  `guidance-auditor`, `docs-sync`, `ci-optimizer`, `dep-hygiene`, `test-gaps`)
+  `guidance-auditor`, `docs-sync`, `ci-optimizer`, `dep-hygiene`, `test-gaps`,
+  `architecture-drift`)
   scan repositories on a schedule and publish small, focused changes through the
   deterministic harness in this document. They use isolated scratch clones,
   never touch read-only checkouts, never open draft PRs, and never merge.
@@ -22,8 +23,8 @@ All passive PR bots use **DeepSeek V4.1 Flash 1214**
 reasoning level pinned per role in [model-policy.md](model-policy.md), following
 `hermes-one-job`: one Hermes profile, one Element room, and one job directory per
 role and Element space. `docs-sync`, `guidance-auditor`, and `code-cleaner` use
-reasoning `low`; `dep-hygiene`, `ci-optimizer`, `test-gaps`, and
-`security-scanner` use reasoning `high`.
+reasoning `low`; `dep-hygiene`, `ci-optimizer`, `test-gaps`,
+`security-scanner`, and `architecture-drift` use reasoning `high`.
 
 Each run calls the shared model preflight for the active profile and role before
 cloning or calling the model. The guard fails closed with a safe `SKIP_MODEL`
@@ -41,6 +42,7 @@ printed or stored.
 | `ci-optimizer` | `podverse-ci-optimizer` / `metaboost-ci-optimizer` | CI Optimizer | `~/.hermes/jobs/<profile>/` |
 | `dep-hygiene` | `podverse-dep-hygiene` / `metaboost-dep-hygiene` | Dep Hygiene | `~/.hermes/jobs/<profile>/` |
 | `test-gaps` | `podverse-test-gaps` / `metaboost-test-gaps` | Test Gaps | `~/.hermes/jobs/<profile>/` |
+| `architecture-drift` | `podverse-architecture-drift` / `metaboost-architecture-drift` | Architecture Drift | `~/.hermes/jobs/<profile>/` |
 
 The production profile prefix and room assignment are derived from the site
 entry's `space` field:
@@ -93,6 +95,11 @@ Every run clones an isolated scratch clone under the profile's job directory
 (`~/.hermes/jobs/<profile>/scratch/<repo>`) outside every checkout, and deletes
 it after the run. The harness never writes to the read-only triage or product
 checkouts.
+
+After a role's `prefilter`, an optional `collect_evidence` hook can add bounded
+deterministic evidence from network read-only history (for example recent merged
+PR metadata for `architecture-drift`) before context extraction. The hook never
+publishes and failures are safe refusals.
 
 The shared guardrails always refuse `.env*`, private keys and certificates,
 SOPS/secret directories, SQL migrations, runtime state files
@@ -192,8 +199,10 @@ summary. The model never receives credentials and never runs `git push` or `gh`.
 ## Throttling, rotation, and deduplication
 
 - **Labels:** every bot PR carries `pr-bot` and `pr-bot:<role>` (for example
-  `pr-bot:code-cleaner`). Label names are public and contain no machine, token,
-  or secret data.
+  `pr-bot:code-cleaner`). `architecture-drift` publishes diagram PRs on
+  `bot/docs/<slug>` with `pr-bot` and `pr-bot:docs` labels; cap counting maps
+  that branch/label pair back to the architecture-drift role. Label names are
+  public and contain no machine, token, or secret data.
 - **Open PR caps:** by default at most **3 open bot PRs per repository across
   all roles** and **3 per bot role per repository**. A site entry can override
   each cap with `max_open_prs` and `max_open_prs_per_role` (both default `3`,
@@ -380,6 +389,7 @@ python3 scripts/pr-bots/test_guidance_auditor.py
 python3 scripts/pr-bots/test_ci_optimizer.py
 python3 scripts/pr-bots/test_dep_hygiene.py
 python3 scripts/pr-bots/test_test_gaps.py
+python3 scripts/pr-bots/test_architecture_drift.py
 python3 scripts/passive-queue/test_queue.py
 python3 scripts/test_triage_digest.py
 python3 scripts/test_test_triage_sweep.py
