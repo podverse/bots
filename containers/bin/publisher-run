@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Host-side deterministic publisher wrapper for one bot profile.
+
+It loads only that profile's per-bot OpenBao secret, keeps GitHub App keys and
+OpenBao credentials on the host publisher, and points HERMES_BIN at the
+model-hermes bridge so model calls happen in the hardened bot container with
+no publisher credentials.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+
+import botctl  # noqa: E402
+
+MODEL_HERMES = HERE / "model-hermes"
+ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+SECRET_BOUNDARY_RE = re.compile(
+    r"^(PR_BOT_|TEST_TRIAGE_|TRIAGE_|OPENCODE_GO_|BOT_|PASSIVE_|MODEL_|NTFY_|USER_TESTING_|GH_TOKEN$|GITHUB_TOKEN$)"
+)
+FORBIDDEN_KEYS = (
+    "BAO_TOKEN",
+    "VAULT_TOKEN",
+    "OPENBAO_TOKEN",
+    "PR_BOT_APP_PRIVATE_KEY",
+    "PODVERSE_PR_BOT_APP_PRIVATE_KEY",
+    "METABOOST_PR_BOT_APP_PRIVATE_KEY",
+    "PR_BOT_APP_KEY_FILE",
+    "PODVERSE_PR_BOT_APP_KEY_FILE",
+    "METABOOST_PR_BOT_APP_KEY_FILE",
+    "TEST_TRIAGE_APP_PRIVATE_KEY",
+    "TEST_TRIAGE_APP_KEY_FILE",
+    "TRIAGE_APP_PRIVATE_KEY",
+    "TRIAGE_APP_KEY_FILE",
+)
+FORBIDDEN_FRAGMENTS = ("ALPHA_DEPLOY",)
+HOST_SECRET_KEYS = (
+    "BAO_TOKEN",
+    "VAULT_TOKEN",
+    "OPENBAO_TOKEN",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "OPENCODE_GO_API_KEY",
+)
+
+
+class Refuse(Exception):
+    pass
+
+
+def openbao_path(profile):
+    if not botctl.PROFILE_RE.fullmatch(profile or ""):
+        raise Refuse("invalid bot profile")
+    return "secret/bots/" + profile + "/runner"
+
+
+def parse_env_text(text):
+    values = {}
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        key = key.strip()
+        if key.startswith("export "):
+            key = key[len("export ") :].strip()
+        value = value.strip().strip('"').strip("'")
+        if key:
+            values[key] = value
+    return values
+
+
+def load_openbao_fields(profile, runner=None, bao_bin=None):
+    path = openbao_path(profile)
+    binary = bao_bin or shutil.which("bao")
+    if not binary:
+        raise Refuse("OpenBao CLI is unavailable")
+    execute = runner or subprocess.run
+    try:
+        done = execute(
+            [binary, "kv", "get", "-format=json", path],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except OSError:
+        raise Refuse("OpenBao credential read failed") from None
+    except subprocess.TimeoutExpired:
+        raise Refuse("OpenBao credential read timed out") from None
+    if getattr(done, "returncode", 1) != 0:
+        raise Refuse("OpenBao credential read refused")
+    try:
+        payload = json.loads(done.stdout or "{}")
+    except ValueError:
+        raise Refuse("OpenBao credential response was malformed") from None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if isinstance(data, dict) and isinstance(data.get("data"), dict):
+        fields = data["data"]
+    elif isinstance(data, dict):
+        fields = data
+    else:
+        raise Refuse("OpenBao credential response was malformed")
+    env_text = fields.get("env")
+    pem = fields.get("github_app_pem")
+    if not isinstance(env_text, str) or not env_text.strip():
+        raise Refuse("per-bot OpenBao env is missing")
+    if pem is not None and not isinstance(pem, str):
+        raise Refuse("per-bot OpenBao key is malformed")
+    return {"env": env_text, "github_app_pem": pem or ""}
+
+
+def validate_loaded_key(profile, kind, key, value):
+    if not ENV_KEY_RE.fullmatch(key):
+        raise Refuse("per-bot OpenBao env has an invalid key name")
+    if key in FORBIDDEN_KEYS or any(fragment in key for fragment in FORBIDDEN_FRAGMENTS):
+        raise Refuse("per-bot OpenBao env contains forbidden key " + key)
+    if not SECRET_BOUNDARY_RE.match(key):
+        raise Refuse("per-bot OpenBao env contains unapproved key " + key)
+    if key in ("GH_TOKEN", "GITHUB_TOKEN"):
+        if kind not in ("triage", "ci-triage") or not value.startswith("ghs_"):
+            raise Refuse("publisher token must be a short-lived installation token")
+    return key, value
+
+
+def build_publisher_env(profile, fields, manifest=None, base_env=None):
+    manifest = manifest or botctl.load_manifest()
+    if profile not in manifest["profiles"]:
+        raise Refuse("unknown bot profile")
+    entry = manifest["profiles"][profile]
+    kind = entry["kind"]
+    if kind == "general":
+        raise Refuse("general profiles do not run deterministic publisher jobs")
+    parsed = parse_env_text(fields["env"])
+    clean = {}
+    for key, value in parsed.items():
+        validated_key, validated_value = validate_loaded_key(profile, kind, key, value)
+        clean[validated_key] = validated_value
+    pem = fields.get("github_app_pem") or ""
+    if kind in ("passive-pr", "ci-triage", "triage") and not pem.strip():
+        raise Refuse("per-bot OpenBao GitHub App key is missing")
+    source = dict(os.environ if base_env is None else base_env)
+    for key in list(source):
+        if (
+            key in HOST_SECRET_KEYS
+            or key.startswith("PR_BOT_")
+            or key.startswith("TEST_TRIAGE_")
+            or key.startswith("TRIAGE_APP_")
+            or any(fragment in key for fragment in FORBIDDEN_FRAGMENTS)
+        ):
+            source.pop(key, None)
+    env = source
+    env.update(clean)
+    env["HERMES_BIN"] = str(MODEL_HERMES)
+    env["BOT_PROFILE"] = profile
+    env["BOT_PUBLISHER_MODE"] = "1"
+    prefix = os.environ.get("BOTS_STACK_PREFIX", "bots").strip() or "bots"
+    env["BOT_MODEL_CONTAINER"] = prefix + "-" + profile
+    env["PR_BOT_OPENBAO_PATH"] = openbao_path(profile)
+    if pem:
+        if kind == "passive-pr":
+            env["PR_BOT_APP_PRIVATE_KEY"] = pem
+        elif kind == "ci-triage":
+            env["TEST_TRIAGE_APP_PRIVATE_KEY"] = pem
+        elif kind == "triage":
+            env["TRIAGE_APP_PRIVATE_KEY"] = pem
+    return env
+
+
+def run_publisher(profile, command, runner=None, openbao_runner=None, bao_bin=None):
+    manifest = botctl.load_manifest()
+    if profile not in manifest["profiles"]:
+        raise Refuse("unknown bot profile")
+    if not command:
+        raise Refuse("publisher command is required")
+    if not MODEL_HERMES.is_file():
+        raise Refuse("model-hermes bridge is missing")
+    fields = load_openbao_fields(profile, runner=openbao_runner, bao_bin=bao_bin)
+    env = build_publisher_env(profile, fields, manifest=manifest)
+    execute = runner or subprocess.run
+    try:
+        done = execute(command, env=env, check=False)
+    except OSError:
+        raise Refuse("publisher command could not start") from None
+    return getattr(done, "returncode", 1)
+
+
+def parse_args(argv):
+    if not argv:
+        raise Refuse("usage: publisher-run --profile <profile> -- <command...>")
+    profile = None
+    command = []
+    saw_separator = False
+    index = 0
+    while index < len(argv):
+        value = argv[index]
+        if value == "--profile":
+            if index + 1 >= len(argv):
+                raise Refuse("--profile requires a value")
+            profile = argv[index + 1]
+            index += 2
+            continue
+        if value == "--":
+            command = argv[index + 1 :]
+            saw_separator = True
+            break
+        raise Refuse("unexpected argument before --")
+    if not profile:
+        raise Refuse("--profile is required")
+    if not saw_separator or not command:
+        raise Refuse("a command is required after --")
+    return profile, command
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    try:
+        profile, command = parse_args(args)
+        return run_publisher(profile, command)
+    except (Refuse, botctl.ConfigError) as exc:
+        print("REFUSED: " + str(exc), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

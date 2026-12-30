@@ -338,7 +338,10 @@ def record_handoff(name, namespace, when, profile=None):
 
 PRIORITIES = ("priority:high", "priority:medium", "priority:low")
 DEFAULT_PRIORITY = "priority:medium"
-HERMES = "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/bin/hermes"
+HERMES = (
+    os.environ.get("HERMES_BIN")
+    or "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/bin/hermes"
+)
 DEPLOY_WAIT = "PodverseDeployWaitingOnMigration"
 PRIORITY_ROLE = "triage-priority"
 

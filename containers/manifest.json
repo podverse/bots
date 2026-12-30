@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "image": {
+    "base": "ghcr.io/podverse/org-sandbox:latest",
+    "local_tag": "podverse-bots:local",
+    "egress_proxy": "org-sandbox-egress-proxy:local"
+  },
+  "network": {
+    "stack_prefix": "bots",
+    "egress_network": "bots_egress"
+  },
+  "defaults": {
+    "memory": "384m",
+    "cpus": "0.5",
+    "pids_limit": 192,
+    "stop_timeout": 15,
+    "tmpfs_size": "64m",
+    "proxy_memory": "96m",
+    "proxy_pids_limit": 64,
+    "proxy_tmpfs_size": "16m"
+  },
+  "egress_groups": {
+    "matrix": [
+      "matrix.org"
+    ],
+    "llm": [
+      "opencode.ai",
+      "api.opencode.ai",
+      "models.dev"
+    ],
+    "github": [
+      "api.github.com",
+      "github.com",
+      "codeload.github.com",
+      "objects.githubusercontent.com",
+      "raw.githubusercontent.com",
+      "release-assets.githubusercontent.com"
+    ],
+    "registry": [
+      "registry.npmjs.org",
+      "pypi.org",
+      "files.pythonhosted.org"
+    ]
+  },
+  "roles": [
+    "code-cleaner",
+    "security-scanner",
+    "guidance-auditor",
+    "docs-sync",
+    "ci-optimizer",
+    "dep-hygiene",
+    "test-gaps",
+    "architecture-drift"
+  ],
+  "profiles": {
+    "podverse-general": {
+      "space": "podverse",
+      "kind": "general",
+      "groups": ["matrix", "llm"],
+      "memory": "256m",
+      "cpus": "0.25",
+      "pids_limit": 128
+    },
+    "podverse-triage": {
+      "space": "podverse",
+      "kind": "triage",
+      "groups": ["matrix", "llm", "github"],
+      "memory": "384m",
+      "cpus": "0.5",
+      "pids_limit": 192
+    },
+    "podverse-ci-triage": {
+      "space": "podverse",
+      "kind": "ci-triage",
+      "groups": ["matrix", "llm", "github"],
+      "memory": "512m",
+      "cpus": "0.5",
+      "pids_limit": 192
+    },
+    "podverse-user-testing": {
+      "space": "podverse",
+      "kind": "user-testing",
+      "groups": ["matrix"],
+      "memory": "192m",
+      "cpus": "0.25",
+      "pids_limit": 128
+    },
+    "podverse-code-cleaner": {
+      "space": "podverse",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "podverse-security-scanner": {
+      "space": "podverse",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "podverse-guidance-auditor": {
+      "space": "podverse",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "podverse-docs-sync": {
+      "space": "podverse",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "podverse-ci-optimizer": {
+      "space": "podverse",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "podverse-dep-hygiene": {
+      "space": "podverse",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "podverse-test-gaps": {
+      "space": "podverse",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "podverse-architecture-drift": {
+      "space": "podverse",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "metaboost-general": {
+      "space": "metaboost",
+      "kind": "general",
+      "groups": ["matrix", "llm"],
+      "memory": "256m",
+      "cpus": "0.25",
+      "pids_limit": 128
+    },
+    "metaboost-triage": {
+      "space": "metaboost",
+      "kind": "triage",
+      "groups": ["matrix", "llm", "github"],
+      "memory": "384m",
+      "cpus": "0.5",
+      "pids_limit": 192
+    },
+    "metaboost-code-cleaner": {
+      "space": "metaboost",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "metaboost-security-scanner": {
+      "space": "metaboost",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "metaboost-guidance-auditor": {
+      "space": "metaboost",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "metaboost-docs-sync": {
+      "space": "metaboost",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "metaboost-ci-optimizer": {
+      "space": "metaboost",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "metaboost-dep-hygiene": {
+      "space": "metaboost",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "metaboost-test-gaps": {
+      "space": "metaboost",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    },
+    "metaboost-architecture-drift": {
+      "space": "metaboost",
+      "kind": "passive-pr",
+      "groups": ["matrix", "llm", "github", "registry"],
+      "memory": "512m",
+      "cpus": "0.75",
+      "pids_limit": 256
+    }
+  }
+}

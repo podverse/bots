@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""HERMES_BIN bridge that runs one model query in the profile's bot container.
+
+The host deterministic publisher keeps its GitHub App/OpenBao credentials; this
+wrapper passes only the prompt over stdin and never forwards those host
+environment variables into docker exec or the container.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+
+import botctl  # noqa: E402
+
+SAFE_ENV_KEYS = (
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+)
+
+
+class Refuse(Exception):
+    pass
+
+
+def extract_profile(args):
+    for index, value in enumerate(args):
+        if value in ("-p", "--profile"):
+            if index + 1 >= len(args):
+                raise Refuse("missing Hermes profile")
+            return args[index + 1]
+        if value.startswith("--profile="):
+            return value.split("=", 1)[1]
+    raise Refuse("Hermes profile is required")
+
+
+def safe_env(base=None):
+    source = os.environ if base is None else base
+    env = {key: source[key] for key in SAFE_ENV_KEYS if key in source}
+    env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    return env
+
+
+def build_command(
+    args, profile, manifest, prefix=None, content="", docker_bin=None
+):
+    if profile not in manifest["profiles"]:
+        raise Refuse("unknown bot profile")
+    target_profile = os.environ.get("BOT_PROFILE", "").strip()
+    if target_profile and target_profile != profile:
+        raise Refuse("model query profile mismatch")
+    prefix = prefix or botctl.stack_prefix()
+    container = os.environ.get("BOT_MODEL_CONTAINER", "").strip()
+    if not container:
+        container = prefix + "-" + profile
+    if not botctl.CONTAINER_RE.fullmatch(container):
+        raise Refuse("invalid model container name")
+    try:
+        rewritten = list(args)
+        query_index = rewritten.index("--query-file")
+    except ValueError:
+        query_index = -1
+    if query_index >= 0:
+        if query_index + 1 >= len(rewritten):
+            raise Refuse("missing query file value")
+        path = Path(rewritten[query_index + 1]).expanduser()
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError:
+            raise Refuse("model query file is unreadable") from None
+        rewritten[query_index + 1] = "__stdin__"
+    docker_bin = docker_bin or shutil.which("docker")
+    if not docker_bin:
+        raise Refuse("docker CLI is not installed")
+    command = [docker_bin, "exec", "-i", container, "/usr/local/bin/bot-model-exec"] + rewritten
+    return command, content, safe_env()
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    try:
+        manifest = botctl.load_manifest()
+        profile = extract_profile(args)
+        command, content, env = build_command(args, profile, manifest, content="")
+        done = subprocess.run(
+            command,
+            input=content,
+            text=True,
+            env=env,
+            check=False,
+        )
+        return done.returncode
+    except (Refuse, botctl.ConfigError) as exc:
+        print("REFUSED: " + str(exc), file=sys.stderr)
+        return 2
+    except OSError:
+        print("REFUSED: model container could not be reached", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

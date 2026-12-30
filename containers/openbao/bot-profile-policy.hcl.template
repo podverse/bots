@@ -1,0 +1,7 @@
+# Per-profile deterministic publisher policy template.
+# Apply one policy per profile, replacing PROFILE with the exact bot profile
+# name (for example podverse-code-cleaner). Never use a wildcard profile,
+# never combine profiles in one policy, and never add alpha-deploy paths.
+path "secret/data/bots/PROFILE/*" {
+  capabilities = ["read"]
+}
