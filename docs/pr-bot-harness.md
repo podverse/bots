@@ -307,10 +307,12 @@ Publishing behavior:
 
 Individual bot plans add role modules under `scripts/pr-bots/roles/`. A role
 module exports a `PROMPT` string (or `build_prompt(repo=..., role=...)`) and may
-export `validate_patch(decision, changed_paths)` to reject role-specific diffs.
-The runner loads `scripts/pr-bots/roles/<role_with_underscores>.py`, asks the
-Hermes profile model for one JSON decision, and dispatches only `pr`, `issue`,
-`private`, or `skip` actions.
+export `validate_patch(decision, changed_paths, repo=None)` to reject
+role-specific diffs; the runner passes the repository when the function accepts
+a `repo` keyword. The runner loads
+`scripts/pr-bots/roles/<role_with_underscores>.py`, asks the Hermes profile
+model for one JSON decision, and dispatches only `pr`, `issue`, `private`, or
+`skip` actions.
 
 ## Operator setup checklist
 

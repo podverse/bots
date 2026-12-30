@@ -116,6 +116,62 @@ class GuardrailTest(unittest.TestCase):
                 repo="podverse/k.podcastdj.com",
             )
         )
+        # Unknown or public repositories stay on the strict public path.
+        for repo in ("podverse/podverse", "podverse/bots", "podverse/org-shared"):
+            with self.assertRaises(common.BotRefusal):
+                role.validate_patch(
+                    {"patch": "+// host db.prod.internal\n"},
+                    ["docs/architecture/model.c4"],
+                    repo=repo,
+                )
+        for field in ("title", "body"):
+            with self.assertRaises(common.BotRefusal):
+                role.validate_patch(
+                    {
+                        field: "See db.prod.internal and infra/k8s/base",
+                        "patch": "+// safe public model\n",
+                    },
+                    ["docs/architecture/model.c4"],
+                    repo="podverse/org-shared",
+                )
+        with self.assertRaises(common.BotRefusal):
+            role.validate_patch(
+                {"patch": "+// internal path infra/k8s/base/deploy.yaml\n"},
+                ["docs/architecture/model.c4"],
+                repo="podverse/org-shared",
+            )
+        for secret_line in (
+            "+// token=abc",
+            "+// ntfy.sh/example-topic",
+            "+// " + "ghs_" + "a" * 30,
+        ):
+            with self.assertRaises(common.BotRefusal):
+                role.validate_patch(
+                    {"patch": secret_line + "\n"},
+                    ["docs/architecture/private.c4"],
+                    repo="podverse/k.podcastdj.com",
+                )
+        self.assertTrue(
+            role.validate_patch(
+                {"patch": "+// host 100.64.12.4\n"},
+                ["docs/architecture/private.c4"],
+                repo="podverse/k.podcastdj.com",
+            )
+        )
+        # Added model content that begins with ++ must still be inspected.
+        with self.assertRaises(common.BotRefusal):
+            role.validate_patch(
+                {
+                    "patch": (
+                        "diff --git a/docs/architecture/model.c4 "
+                        "b/docs/architecture/model.c4\n"
+                        "@@ -1 +1 @@\n"
+                        "+++// db.prod.internal\n"
+                    )
+                },
+                ["docs/architecture/model.c4"],
+                repo="podverse/org-shared",
+            )
 
 
 class RepositoryScopeTest(unittest.TestCase):
@@ -334,6 +390,27 @@ class ModelAndDriftTest(unittest.TestCase):
         findings = role.detect_architecture_drift({"model.c4": model}, prs)
         self.assertEqual(findings, [])
 
+    def test_accepts_closed_merged_pr_with_merged_at_without_merged_flag(self):
+        pr = {
+            "repo": "podverse/podverse",
+            "number": 44,
+            "state": "closed",
+            "merged_at": "2026-01-05T00:00:00Z",
+            "title": "Add billing service",
+            "files": ["services/billing/index.ts"],
+        }
+        self.assertTrue(role.is_merged_pr(pr))
+        self.assertIsNotNone(role.analyze_architecture_pr(pr))
+        self.assertFalse(
+            role.is_merged_pr(
+                {
+                    "state": "closed",
+                    "merged_at": None,
+                    "merged": False,
+                }
+            )
+        )
+
     def test_private_infra_pr_routes_only_to_private_diagram_repo(self):
         prs = [
             {
@@ -455,6 +532,34 @@ class HistoryEvidenceTest(unittest.TestCase):
         drift = next(item for item in evidence if item["kind"] == "architecture-drift")
         self.assertEqual(drift["drift"], "new-or-removed-service")
         self.assertEqual(drift["source_repo"], "podverse/podverse")
+
+    def test_collect_evidence_fails_closed_when_all_repos_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs" / "architecture").mkdir(parents=True)
+            (root / "docs" / "architecture" / "model.c4").write_text(
+                MODEL_TEXT, encoding="utf-8"
+            )
+
+            def failing_request(method, path, **kwargs):
+                raise RuntimeError("network down")
+
+            with self.assertRaises(common.BotRefusal):
+                role.collect_evidence(
+                    repo_dir=root,
+                    repo="podverse/org-shared",
+                    token="ghs_" + "a" * 30,
+                    files=["docs/architecture/model.c4"],
+                    now=1767657600,
+                    request=failing_request,
+                    repos=("org-shared", "podverse"),
+                    likec4_binary=None,
+                    likec4_runner=mock.Mock(
+                        return_value=SimpleNamespace(
+                            returncode=0, stdout="", stderr=""
+                        )
+                    ),
+                )
 
     def test_prefilter_returns_architecture_files_only(self):
         with tempfile.TemporaryDirectory() as tmp:

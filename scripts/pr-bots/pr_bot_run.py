@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import inspect
 import json
 import os
 import shutil
@@ -338,6 +339,20 @@ def collect_role_evidence(role_module, repo_dir, repo, token, paths):
     except Exception:
         raise common.BotRefusal("role evidence collection failed") from None
     return normalize_role_evidence(result)
+
+
+def call_patch_validator(validator, decision, paths, repo):
+    try:
+        parameters = inspect.signature(validator).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    accepts_repo = "repo" in parameters or any(
+        parameter.kind == inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+    if accepts_repo:
+        return validator(decision, paths, repo=repo)
+    return validator(decision, paths)
 
 
 def build_prefilter_context(repo_dir, paths, evidence):
@@ -842,7 +857,9 @@ def run_once(args):
             )
             validator = getattr(role_module, "validate_patch", None)
             if callable(validator):
-                verdict = validator(decision, paths)
+                verdict = call_patch_validator(
+                    validator, decision, paths, entry["repo"]
+                )
                 if verdict is False:
                     raise common.BotRefusal("role rejected patch")
             run_verification_gate(

@@ -159,6 +159,34 @@ class ContextAndDecisionTest(unittest.TestCase):
             total = sum(len(item["content"].encode()) for item in context)
             self.assertLessEqual(total, 32000)
 
+    def test_call_patch_validator_passes_repo_only_when_supported(self):
+        seen = {}
+
+        def repo_validator(decision, paths, repo=None):
+            seen["repo"] = repo
+            return True
+
+        self.assertTrue(
+            run.call_patch_validator(
+                repo_validator,
+                {"patch": "+x"},
+                ["docs/architecture/model.c4"],
+                "podverse/k.podcastdj.com",
+            )
+        )
+        self.assertEqual(seen["repo"], "podverse/k.podcastdj.com")
+
+        called = []
+        self.assertTrue(
+            run.call_patch_validator(
+                lambda decision, paths: called.append(list(paths)) or True,
+                {"patch": "+x"},
+                ["src/a.py"],
+                "podverse/bots",
+            )
+        )
+        self.assertEqual(called, [["src/a.py"]])
+
     def test_validate_decision_shapes(self):
         pr = run.validate_decision(
             {

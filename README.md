@@ -89,7 +89,8 @@ weekly and proposes focused `bot/docs/...` diagram PRs in the owning repository
 These bots open ready-for-review PRs only when the deterministic verification gate
 passes, open deduped issues when an operator decision is unclear, and keep
 sensitive security findings private in `private-findings.md`. They label every bot
-PR with `pr-bot` and `pr-bot:<role>`, cap at three open bot PRs per repository
+PR with `pr-bot` and `pr-bot:<role>` (Architecture Drift uses `pr-bot:docs` on
+`bot/docs/<slug>`), cap at three open bot PRs per repository
 across all roles and three per role (site-configurable), skip quietly before
 cloning or calling the model at either cap, use one private Podverse organization
 GitHub App shared by both Element spaces with short-lived installation tokens, and

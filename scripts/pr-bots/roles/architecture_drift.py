@@ -315,11 +315,18 @@ def is_allowed_path(path):
 
 
 def _patch_added_lines(patch_text):
-    return [
-        line[1:]
-        for line in str(patch_text or "").splitlines()
-        if line.startswith("+") and not line.startswith("+++")
-    ]
+    added = []
+    in_hunk = False
+    for line in str(patch_text or "").splitlines():
+        if line.startswith("@@"):
+            in_hunk = True
+        elif line.startswith("diff --git "):
+            in_hunk = False
+        if line.startswith("+"):
+            if line.startswith("+++") and not in_hunk:
+                continue
+            added.append(line[1:])
+    return added
 
 
 def find_private_infra_details(text):
@@ -330,7 +337,16 @@ def find_private_infra_details(text):
         return name
     if PRIVATE_INFRA_HOST_RE.search(value):
         return "private-infra-host"
+    if PRIVATE_INFRA_PATH_RE.search(value):
+        return "private-infra-path"
     return ""
+
+
+def _private_redaction_reason(text):
+    reason = common.find_redaction_match(text)
+    if reason in ("private-ip", "tailnet-name"):
+        return ""
+    return reason
 
 
 def validate_patch(decision, changed_paths, repo=None):
@@ -353,38 +369,41 @@ def validate_patch(decision, changed_paths, repo=None):
     if not isinstance(patch, str) or not patch.strip():
         raise common.BotRefusal("architecture-drift patch is empty")
     target = normalize_repo(repo) if repo else PUBLIC_DIAGRAM_REPO
-    if target == PUBLIC_DIAGRAM_REPO:
-        if isinstance(decision, dict):
-            for field in ("title", "body"):
-                value = decision.get(field)
-                if isinstance(value, str):
-                    reason = common.find_redaction_match(value)
-                    if reason:
-                        raise common.BotRefusal(
-                            "architecture-drift guardrail refused private detail: "
-                            + reason
-                        )
+    fields = ()
+    if isinstance(decision, dict):
+        fields = [
+            decision.get(field)
+            for field in ("title", "body")
+            if isinstance(decision.get(field), str)
+        ]
+    if target == PRIVATE_DIAGRAM_REPO:
+        for value in fields:
+            reason = _private_redaction_reason(value)
+            if reason:
+                raise common.BotRefusal(
+                    "architecture-drift guardrail refused secret-shaped text: "
+                    + reason
+                )
         for line in _patch_added_lines(patch):
-            reason = find_private_infra_details(line)
+            reason = _private_redaction_reason(line)
+            if reason:
+                raise common.BotRefusal(
+                    "architecture-drift guardrail refused secret-shaped text: "
+                    + reason
+                )
+    else:
+        for value in fields:
+            reason = find_private_infra_details(value)
             if reason:
                 raise common.BotRefusal(
                     "architecture-drift guardrail refused private detail: "
                     + reason
                 )
-    else:
         for line in _patch_added_lines(patch):
-            reason = common.find_redaction_match(line)
-            if reason in (
-                "github-token",
-                "github-pat",
-                "jwt",
-                "private-key",
-                "url-credentials",
-                "bearer",
-                "tailscale-key",
-            ):
+            reason = find_private_infra_details(line)
+            if reason:
                 raise common.BotRefusal(
-                    "architecture-drift guardrail refused secret-shaped text: "
+                    "architecture-drift guardrail refused private detail: "
                     + reason
                 )
     return True
@@ -493,10 +512,10 @@ def _is_merged_pr(pr):
         return False
     if pr.get("merged") is False:
         return False
-    if "merged_at" in pr and pr.get("merged_at") is None:
-        if pr.get("merged") is True:
-            return True
-        return False
+    if pr.get("merged") is True:
+        return True
+    if "merged_at" in pr:
+        return pr.get("merged_at") is not None
     state = pr.get("state")
     if isinstance(state, str) and state.lower() in ("open", "closed"):
         return False
@@ -804,6 +823,8 @@ def run_likec4_validate(
 ):
     """Run ``likec4 validate`` when available; return a safe result object."""
     executable = binary or shutil.which("likec4")
+    if not executable and runner is not None:
+        executable = "likec4"
     if not executable:
         return {
             "available": False,
@@ -848,7 +869,9 @@ def validate_models(
     arch_dir = root / ARCHITECTURE_ROOT
     if not arch_dir.is_dir():
         return {
-            "available": bool(binary or shutil.which("likec4")),
+            "available": bool(
+                binary or shutil.which("likec4") or runner is not None
+            ),
             "ok": True,
             "skipped": True,
             "returncode": None,
@@ -1001,37 +1024,53 @@ def _history_evidence(
     max_prs,
     api_url,
 ):
-    model_paths = sorted(
-        path
-        for path in (files or ())
-        if isinstance(path, str) and is_model_path(path)
-    )
-    if not model_paths:
-        arch_dir = root / ARCHITECTURE_ROOT
-        if arch_dir.is_dir():
-            model_paths = sorted(
-                item.relative_to(root).as_posix()
-                for item in arch_dir.rglob("*")
-                if item.is_file() and is_model_path(item.name)
-            )
+    model_paths_set = set()
+    for path in files or ():
+        if not isinstance(path, str):
+            continue
+        if not (is_allowed_path(path) and is_model_path(path)):
+            continue
+        model_paths_set.add(path)
+    arch_dir = root / ARCHITECTURE_ROOT
+    if arch_dir.is_dir():
+        for item in arch_dir.rglob("*"):
+            if not item.is_file() or not is_model_path(item.name):
+                continue
+            try:
+                rel = item.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if is_allowed_path(rel):
+                model_paths_set.add(rel)
+    model_paths = sorted(model_paths_set)
     models = {}
     for path in model_paths:
+        candidate = (root / path).resolve()
         try:
-            models[path] = (root / path).read_text(
+            candidate.relative_to(root.resolve())
+        except ValueError:
+            continue
+        try:
+            models[path] = candidate.read_text(
                 encoding="utf-8", errors="replace"
             )
         except OSError:
             continue
     evidence = []
-    scan_repos = list(repos or NEXTGEN_REPOS)
+    scan_repos = [
+        normalize_repo(item) for item in (repos or NEXTGEN_REPOS)
+    ]
     target_repo = normalize_repo(repo)
     all_prs = []
     failed_repos = []
     ignored_v4 = 0
+    attempted_repos = 0
+    succeeded_repos = 0
     for source_repo in scan_repos:
         if not is_nextgen_repo(source_repo):
             ignored_v4 += 1
             continue
+        attempted_repos += 1
         try:
             prs = fetch_recent_merged_prs(
                 source_repo,
@@ -1045,7 +1084,10 @@ def _history_evidence(
         except Exception:
             failed_repos.append(source_repo)
             continue
+        succeeded_repos += 1
         all_prs.extend(prs)
+    if attempted_repos and not succeeded_repos:
+        raise common.BotRefusal("architecture history is unavailable")
     owned_prs = [
         pr
         for pr in all_prs
@@ -1096,7 +1138,7 @@ def _history_evidence(
                 "drift": ",".join(info["kinds"]),
                 "source_repo": info["repo"],
                 "pr": info["number"],
-                "title": info["title"],
+                "title": common.safe_text(info["title"], 160),
                 "files": info["files"][:6],
                 "names": info["names"][:6],
             }
@@ -1122,6 +1164,8 @@ def collect_evidence(
     target_repo = normalize_repo(repo)
     if target_repo not in DIAGRAM_REPOS:
         return []
+    if request is None:
+        common.assert_installation_token(token)
     root = Path(repo_dir).resolve()
     evidence = []
     validation = validate_models(
