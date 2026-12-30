@@ -10,9 +10,9 @@ never in this repository or a profile checkout.
 
 Queued jobs:
 
-- The 14 passive PR-bot profiles: `podverse-<role>` and `metaboost-<role>` for
+- The 16 passive PR-bot profiles: `podverse-<role>` and `metaboost-<role>` for
   `code-cleaner`, `security-scanner`, `guidance-auditor`, `docs-sync`,
-  `ci-optimizer`, `dep-hygiene`, and `test-gaps`.
+  `ci-optimizer`, `dep-hygiene`, `test-gaps`, and `architecture-drift`.
 - `podverse-triage` and `metaboost-triage`.
 - `podverse-ci-triage`.
 

@@ -53,6 +53,7 @@ ROLE_MODEL_POLICY = {
     "ci-optimizer": ("deepseek-v4.1-flash", "high"),
     "test-gaps": ("deepseek-v4.1-flash", "high"),
     "security-scanner": ("deepseek-v4.1-flash", "high"),
+    "architecture-drift": ("deepseek-v4.1-flash", "high"),
     "triage-priority": ("hy4-flash", "none"),
     "test-triage": ("deepseek-v4.1-flash", "high"),
     "default": ("deepseek-v4.1-flash", "low"),

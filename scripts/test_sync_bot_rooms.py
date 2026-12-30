@@ -48,13 +48,13 @@ class BotRoomTests(unittest.TestCase):
             self.assertTrue((assets / manifest["spaces"][space]["avatar"]).is_file())
             for room in manifest["rooms"]:
                 self.assertTrue((assets / room["avatar"]).is_file(), room["avatar"])
-        self.assertEqual(counts, {"podverse": 11, "metaboost": 9})
+        self.assertEqual(counts, {"podverse": 12, "metaboost": 10})
 
     def test_select_rooms_filters_by_profile_or_title(self):
         manifest = rooms.load_manifest(
             Path(__file__).resolve().parents[1] / "docs" / "bot-rooms" / "metaboost.json"
         )
-        self.assertEqual(len(rooms.select_rooms(manifest["rooms"], [])), 9)
+        self.assertEqual(len(rooms.select_rooms(manifest["rooms"], [])), 10)
         self.assertEqual(
             [room["profile"] for room in rooms.select_rooms(manifest["rooms"], ["Docs Sync"])],
             ["metaboost-docs-sync"],

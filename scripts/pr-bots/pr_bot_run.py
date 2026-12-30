@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import inspect
 import json
 import os
 import shutil
@@ -306,6 +307,52 @@ def apply_prefilter(role_module, repo_dir, files):
         elif isinstance(item, str):
             evidence.append({"detail": item[:500]})
     return paths, evidence
+
+
+def normalize_role_evidence(raw_evidence):
+    if isinstance(raw_evidence, dict):
+        raw_evidence = [raw_evidence]
+    if not isinstance(raw_evidence, list):
+        return []
+    evidence = []
+    for item in raw_evidence[:MAX_PREFILTER_EVIDENCE]:
+        if isinstance(item, dict):
+            evidence.append(item)
+        elif isinstance(item, str):
+            evidence.append({"detail": item[:500]})
+    return evidence
+
+
+def collect_role_evidence(role_module, repo_dir, repo, token, paths):
+    hook = getattr(role_module, "collect_evidence", None)
+    if not callable(hook):
+        return []
+    try:
+        result = hook(
+            repo_dir=repo_dir,
+            repo=repo,
+            token=token,
+            files=list(paths or ()),
+        )
+    except common.BotRefusal:
+        raise
+    except Exception:
+        raise common.BotRefusal("role evidence collection failed") from None
+    return normalize_role_evidence(result)
+
+
+def call_patch_validator(validator, decision, paths, repo):
+    try:
+        parameters = inspect.signature(validator).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    accepts_repo = "repo" in parameters or any(
+        parameter.kind == inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+    if accepts_repo:
+        return validator(decision, paths, repo=repo)
+    return validator(decision, paths)
 
 
 def build_prefilter_context(repo_dir, paths, evidence):
@@ -751,6 +798,13 @@ def run_once(args):
                 "repo": entry["repo"],
                 "role": args.role,
             }
+        extra_evidence = collect_role_evidence(
+            role_module, repo_dir, entry["repo"], token, candidates
+        )
+        if extra_evidence:
+            evidence = (
+                list(evidence) + extra_evidence
+            )[:MAX_PREFILTER_EVIDENCE]
         context = build_prefilter_context(repo_dir, candidates, evidence)
         prompt = build_decision_prompt(
             args.role,
@@ -781,7 +835,7 @@ def run_once(args):
         finish_model_call(call_id, "ok")
         decision = validate_decision(raw_decision, args.role, role_module)
         if decision["action"] == "pr":
-            branch = "bot/" + args.role + "/" + decision["slug"]
+            branch = common.pr_bot_branch(args.role, decision["slug"])
             if common.remote_branch_exists(repo_dir, entry["repo"], branch, token):
                 common.record_skip(
                     state, entry["repo"], args.role, "branch-exists"
@@ -803,7 +857,9 @@ def run_once(args):
             )
             validator = getattr(role_module, "validate_patch", None)
             if callable(validator):
-                verdict = validator(decision, paths)
+                verdict = call_patch_validator(
+                    validator, decision, paths, entry["repo"]
+                )
                 if verdict is False:
                     raise common.BotRefusal("role rejected patch")
             run_verification_gate(

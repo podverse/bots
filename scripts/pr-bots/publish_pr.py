@@ -185,7 +185,7 @@ def publish_pull_request(
     common.validate_role(role)
     common.validate_slug(slug)
     common.assert_installation_token(token)
-    branch = "bot/" + role + "/" + slug
+    branch = common.pr_bot_branch(role, slug)
     common.validate_bot_branch(branch, role)
     if not isinstance(title, str) or not title.strip():
         raise common.BotRefusal("PR title is empty")
