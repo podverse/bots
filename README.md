@@ -107,6 +107,10 @@ The design, operator installation, and quiet-skip behavior are in
 [docs/passive-queue.md](docs/passive-queue.md). Queue state and budgets stay on the
 operator's computer, never in this repository or a profile checkout.
 
+The hardened per-profile bot container topology, egress allowlist proxy,
+model-vs-publisher credential separation, lifecycle wrapper, and migration
+checklist are in [docs/bot-containers.md](docs/bot-containers.md).
+
 ## License
 
 [GNU AGPL-3.0](LICENSE), the same license as Podverse.

@@ -302,6 +302,10 @@ Publishing behavior:
   existing open issue. Uncertain or operator-preference findings go to issues;
   sensitive findings stay private.
 - The model never opens PRs or issues directly and never holds the App key.
+For the hardened per-profile container split, the deterministic publisher runs
+on the host through `containers/bin/publisher-run` with a per-profile OpenBao
+path while model calls run in the profile's bot container through
+`containers/bin/model-hermes`; see [bot-containers.md](bot-containers.md).
 
 ## Role plugins
 
